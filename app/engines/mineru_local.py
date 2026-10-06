@@ -24,6 +24,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import shutil
@@ -56,6 +57,8 @@ _MIME_EXT = {"image/png": ".png", "image/jpeg": ".jpg",
              "image/webp": ".webp", "image/gif": ".gif"}
 
 _PARSE_LOCK = threading.Lock()
+
+logger = logging.getLogger(__name__)
 
 # 解析阶段的"预期时长"（秒）：用于把等待时间映射成渐近进度条。实测 ~6.7s/页，
 # 240s 是中位数文档的粗略预期；只影响进度条观感，不影响正确性。
@@ -161,7 +164,7 @@ class MineruLocalClient:
         poll_timeout: float = 3600.0,
         poll_interval: float = 2.0,
     ) -> dict:
-        """解析文件，产物写入 job_dir：``result.md`` + ``images/`` + ``meta.json``。
+        """解析文件，产物写入 job_dir：``result.md`` + ``result.json``（结构化 JSON，若有）+ ``images/`` + ``meta.json``。
 
         progress_cb(percent, stage) 报告进度（0..PROGRESS_CAP，done 由调用方置 100）；
         cancel_check() 返回 True 时抛 MineruCancelled。返回 meta dict。
@@ -188,11 +191,13 @@ class MineruLocalClient:
 
         name = f"{pdf_path.stem}.md"
         (job_dir / "result.md").write_text(md, encoding="utf-8")
+        json_files = self._copy_doclib_json(sha, job_dir)
         meta = {
             "sha256": sha,
             "tier": self.tier,
             "page_range": page_range or "all",
             "md_name": name,
+            "json_files": json_files,
             "image_count": image_count,
             "elapsed_s": round(time.time() - started, 1),
             "source_path": str(pdf_path),
@@ -410,3 +415,36 @@ class MineruLocalClient:
 
         md = _LOCATOR_RE.sub(_replace, md)
         return md, total
+
+    def _copy_doclib_json(self, sha: str, job_dir: Path) -> list[str]:
+        """把 doclib 缓存里的结构化 JSON 拷入产物目录（result.json / result_<页段>.json）。
+
+        doclib 的 content 接口当前只实现 Markdown（format=json 直接 400，见
+        mineru/doclib/server.py），但解析的完整结构化数据（块类型/坐标/页码/
+        标题层级）以 JSON 缓存在 ~/.mineru/doclib/parsed/<sha前2位>/<sha>/<tier>/
+        下——这里顺带拷出供下游程序消费。缓存目录属 MinerU 内部布局：找不到
+        或拷贝失败只记日志跳过，不影响主产物与任务状态。
+        """
+        tier_dir = (Path.home() / ".mineru" / "doclib" / "parsed"
+                    / sha[:2] / sha / self.tier)
+        candidates = (sorted(tier_dir.glob("*.json"),
+                             key=lambda p: p.stat().st_mtime, reverse=True)
+                      if tier_dir.is_dir() else [])
+        if not candidates:
+            logger.info("doclib 缓存未见结构化 JSON（%s…/%s），跳过",
+                        sha[:12], self.tier)
+            return []
+        # 重跑可能产生同页段的新文件：按页段前缀去重、mtime 降序在前的留最新
+        by_range: dict[str, Path] = {}
+        for path in candidates:
+            by_range.setdefault(path.name.split("_", 1)[0], path)
+        single = len(by_range) == 1  # 常见单段：命名为简洁的 result.json
+        copied: list[str] = []
+        for prefix, src in sorted(by_range.items()):
+            name = "result.json" if single else f"result_{prefix}.json"
+            try:
+                shutil.copy2(src, job_dir / name)
+                copied.append(name)
+            except OSError as exc:
+                logger.warning("结构化 JSON 拷贝失败（%s）：%s", src.name, exc)
+        return copied
