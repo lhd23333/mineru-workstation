@@ -14,10 +14,11 @@
   function render(status) {
     dot.className = 'dot ' + (status.available ? 'dot-ok' : 'dot-err');
     if (status.available) {
-      text.textContent = 'MinerU 服务：运行中' +
-        (status.version ? ' v' + status.version : '');
+      text.textContent = '运行中' + (status.version ? ' · v' + status.version : '');
+      text.title = 'MinerU 本地服务';
     } else {
-      text.textContent = 'MinerU 服务：未运行';
+      text.textContent = '未运行';
+      text.title = status.error || 'MinerU 本地服务未运行';
     }
   }
 

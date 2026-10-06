@@ -4,54 +4,60 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% block title %}MinerU 文件工作站{% endblock %}</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='4' fill='%230b63d8'/%3E%3Cpath d='M8 6h5l3 3v9H8z' fill='none' stroke='white' stroke-width='1.6'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="/static/style.css">
   <!-- 公式渲染（可选，缺失时预览降级为纯文本） -->
   <link rel="stylesheet" href="/static/vendor/katex/katex.min.css">
 </head>
 <body>
+  <!-- SVG 图标库（Feather 风格，stroke 使用 currentColor） -->
+  <svg xmlns="http://www.w3.org/2000/svg" style="display:none" aria-hidden="true">
+    <symbol id="i-file" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><polygon points="6 3 20 12 6 21 6 3"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></symbol>
+    <symbol id="i-eye" viewBox="0 0 24 24"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M7 10l5 5 5-5"/><path d="M12 15V3"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></symbol>
+    <symbol id="i-retry" viewBox="0 0 24 24"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></symbol>
+  </svg>
+
   <div class="app">
-    <header class="status-bar">
+    <header class="toolbar">
       <div class="brand">
-        <span class="brand-dot"></span>
+        <svg class="icon"><use href="#i-file"/></svg>
         <span class="brand-name">MinerU 文件工作站</span>
       </div>
-      <div class="status-items">
-        <span class="status-item">
-          <span class="dot dot-unknown" id="mineru-dot"></span>
-          <span id="mineru-status-text">正在探测服务…</span>
-        </span>
-        <span class="status-actions">
-          <button class="btn btn-ghost btn-sm" id="btn-server-start">启动服务</button>
-          <button class="btn btn-ghost btn-sm" id="btn-server-stop">停止服务</button>
-        </span>
-      </div>
+      <button type="button" class="btn" id="btn-choose">
+        <svg class="icon"><use href="#i-plus"/></svg>添加文件
+      </button>
+      <button type="button" class="btn btn-primary" id="btn-submit" disabled>
+        <svg class="icon"><use href="#i-play"/></svg>开始解析
+      </button>
+      <span class="spacer"></span>
+      <span class="status-item">
+        <span class="dot dot-unknown" id="mineru-dot"></span>
+        <span id="mineru-status-text">正在探测服务…</span>
+      </span>
+      <button type="button" class="btn" id="btn-server-start">启动服务</button>
+      <button type="button" class="btn" id="btn-server-stop">停止服务</button>
     </header>
 
-    <main class="main-grid">
-      {% block content %}{% endblock %}
+    {% block content %}{% endblock %}
 
-      <aside class="tasks-panel" id="tasks-panel">
-        <div class="tasks-header">
-          <h2>任务</h2>
-          <span class="tasks-counts" id="tasks-counts"></span>
-        </div>
-        <section class="task-group">
-          <h3>进行中 <span class="group-count" id="count-active">0</span></h3>
-          <ul class="task-list" id="list-active"></ul>
-          <p class="empty-hint" id="empty-active">暂无进行中的任务</p>
-        </section>
-        <section class="task-group">
-          <h3>已完成 <span class="group-count" id="count-done">0</span></h3>
-          <ul class="task-list" id="list-done"></ul>
-          <p class="empty-hint" id="empty-done">暂无已完成的任务</p>
-        </section>
-        <section class="task-group">
-          <h3>已终止 <span class="group-count" id="count-stopped">0</span></h3>
-          <ul class="task-list" id="list-stopped"></ul>
-          <p class="empty-hint" id="empty-stopped">暂无失败 / 中断的任务</p>
-        </section>
-      </aside>
-    </main>
+    <footer class="statusbar">
+      <span>队列 <b id="sb-queue">0</b></span>
+      <span>完成 <b id="sb-done">0</b></span>
+      <span>失败 <b id="sb-stopped">0</b></span>
+      <span class="spacer"></span>
+      <span>本地运行 · {{ host }}:{{ port }}</span>
+    </footer>
+  </div>
+
+  <!-- 整窗拖拽提示 -->
+  <div class="drop-overlay hidden" id="drop-overlay">
+    <div class="drop-hint">松开以添加文件</div>
   </div>
 
   <!-- 预览弹层 -->
@@ -59,10 +65,12 @@
     <div class="preview-panel">
       <header class="preview-header">
         <span class="preview-title" id="preview-title">预览</span>
-        <div class="preview-actions">
-          <button class="btn btn-ghost btn-sm" id="preview-download">下载 .md</button>
-          <button class="btn btn-ghost btn-sm" id="preview-close">关闭</button>
-        </div>
+        <button type="button" class="btn" id="preview-download">
+          <svg class="icon"><use href="#i-download"/></svg>下载 .md
+        </button>
+        <button type="button" class="icon-btn" id="preview-close" title="关闭（Esc）" aria-label="关闭">
+          <svg class="icon"><use href="#i-x"/></svg>
+        </button>
       </header>
       <div class="preview-body" id="preview-body"></div>
     </div>

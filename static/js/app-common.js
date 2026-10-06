@@ -39,5 +39,22 @@
     return window.confirm(text);
   }
 
-  window.WS = { api: api, postJSON: postJSON, toast: toast, confirmAction: confirmAction };
+  /** 生成图标按钮（引用 base.html 中的 SVG sprite；title 兼作 aria-label）。 */
+  function iconButton(iconId, title, extraClass) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'icon-btn' + (extraClass ? ' ' + extraClass : '');
+    b.title = title;
+    b.setAttribute('aria-label', title);
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('class', 'icon');
+    const use = document.createElementNS('http://www.w3.org/2000/svg', 'use');
+    use.setAttribute('href', '#' + iconId);
+    svg.appendChild(use);
+    b.appendChild(svg);
+    return b;
+  }
+
+  window.WS = { api: api, postJSON: postJSON, toast: toast,
+                confirmAction: confirmAction, iconButton: iconButton };
 })();

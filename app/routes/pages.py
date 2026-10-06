@@ -18,4 +18,6 @@ def index(request: Request):
         "tiers": config.TIERS,
         "default_tier": config.MINERU_DEFAULT_TIER,
         "bootstrap_tasks": tasks,
+        "host": config.HOST,
+        "port": config.PORT,
     })

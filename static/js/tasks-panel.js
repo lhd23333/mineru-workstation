@@ -1,34 +1,36 @@
-/* 任务面板：2s 轮询 + 按行签名增量更新。
-   设计要点（借鉴 QuizForge）：
+/* 任务表格：2s 轮询 + 按行签名增量更新（借鉴 QuizForge）。
+   设计要点：
    - 行内容签名不变则不重建 DOM（保留用户交互状态）
    - 顺序维护用 appendChild（已存在的节点会被移动到末尾，天然完成排序）
-   - 事件用行内闭包绑定（行重建时旧监听随节点销毁，无泄漏） */
+   - 事件用行内闭包绑定（行重建时旧监听随节点销毁，无泄漏）
+   - 操作按钮为图标按钮（title 提示），密度对齐桌面工具惯例 */
 (function () {
   'use strict';
 
   const POLL_MS = 2000;
   const GROUPS = ['active', 'done', 'stopped'];
-  const rows = new Map();  // task_id -> HTMLElement
+  const rows = new Map();  // task_id -> <tr>
 
   function rowSignature(task, group) {
     const result = task.result || {};
+    const params = task.params || {};
     return [
       group, task.status, task.progress, task.stage || '', task.error || '',
-      result.elapsed_s, result.image_count,
+      result.elapsed_s, result.image_count, params.tier || result.tier || '',
     ].join('|');
   }
 
   function shortError(text) {
     const first = (text || '').split('\n')[0];
-    return first.length > 64 ? first.slice(0, 64) + '…' : first;
+    return first.length > 72 ? first.slice(0, 72) + '…' : first;
   }
 
-  function addButton(actions, label, cls, handler) {
-    const b = document.createElement('button');
-    b.className = 'btn btn-ghost btn-xs ' + (cls || '');
-    b.textContent = label;
-    b.addEventListener('click', handler);
-    actions.appendChild(b);
+  function td(cls, text, title) {
+    const cell = document.createElement('td');
+    if (cls) cell.className = cls;
+    cell.textContent = text;
+    if (title) cell.title = title;
+    return cell;
   }
 
   async function removeTask(task) {
@@ -46,89 +48,88 @@
   }
 
   function buildRow(task, group) {
-    const li = document.createElement('li');
-    li.className = 'task-item';
-    li.dataset.sig = rowSignature(task, group);
+    const tr = document.createElement('tr');
+    tr.dataset.sig = rowSignature(task, group);
 
-    const name = document.createElement('div');
-    name.className = 'task-name';
-    name.textContent = task.input_name;
-    name.title = task.input_name;
-    li.appendChild(name);
+    tr.appendChild(td('cell-name', task.input_name, task.input_name));
+    const tier = (task.params || {}).tier || (task.result || {}).tier || '—';
+    tr.appendChild(td('cell-mono', tier));
+
+    const act = document.createElement('td');
+    act.className = 'cell-act';
 
     if (group === 'active') {
-      const stage = document.createElement('div');
-      stage.className = 'task-stage';
-      stage.textContent = task.stage || '…';
-      stage.title = task.stage || '';
-      li.appendChild(stage);
-
-      const bar = document.createElement('div');
-      bar.className = 'progress';
-      const fill = document.createElement('div');
-      fill.className = 'progress-fill';
+      const prog = document.createElement('td');
+      const bar = document.createElement('span');
+      bar.className = 'pbar';
+      const fill = document.createElement('span');
+      fill.className = 'pbar-fill';
       fill.style.width = Math.max(2, Math.min(100, task.progress)) + '%';
       bar.appendChild(fill);
-      li.appendChild(bar);
-
+      prog.appendChild(bar);
       const pct = document.createElement('span');
-      pct.className = 'task-pct';
+      pct.className = 'pct';
       pct.textContent = task.progress + '%';
-      li.appendChild(pct);
-    } else if (group === 'done') {
-      const r = task.result || {};
-      const meta = document.createElement('div');
-      meta.className = 'task-stage';
-      meta.textContent = (r.elapsed_s != null ? r.elapsed_s + 's' : '') +
-        ' · ' + (r.image_count || 0) + ' 张图 · ' + (r.tier || '');
-      li.appendChild(meta);
-    } else {
-      const stage = document.createElement('div');
-      stage.className = 'task-stage task-error';
-      stage.textContent = task.error ? shortError(task.error)
-                                     : (task.stage || task.status);
-      stage.title = task.error || task.stage || '';
-      li.appendChild(stage);
-    }
+      prog.appendChild(pct);
+      tr.appendChild(prog);
 
-    const actions = document.createElement('div');
-    actions.className = 'task-actions';
-    if (group === 'active') {
-      addButton(actions, '终止', '', async function () {
+      tr.appendChild(td('cell-dim', task.stage || '排队中', task.stage || ''));
+
+      const cancel = WS.iconButton('i-x', '终止任务');
+      cancel.addEventListener('click', async function () {
         if (!WS.confirmAction('终止「' + task.input_name + '」？')) return;
         try {
           await WS.postJSON('/api/tasks/' + task.id + '/cancel', {});
           refresh();
         } catch (err) { WS.toast(err.message, 'err'); }
       });
+      act.appendChild(cancel);
     } else if (group === 'done') {
-      addButton(actions, '预览', 'btn-accent', function () {
+      const r = task.result || {};
+      tr.appendChild(td('cell-mono', r.elapsed_s != null ? r.elapsed_s + ' s' : '—'));
+      tr.appendChild(td('cell-mono', (r.image_count || 0) + ' 张'));
+
+      const preview = WS.iconButton('i-eye', '预览 Markdown');
+      preview.addEventListener('click', function () {
         if (window.WSPreview) window.WSPreview.open(task.id, task.input_name);
       });
-      addButton(actions, '下载', '', function () {
+      const download = WS.iconButton('i-download', '下载 Markdown');
+      download.addEventListener('click', function () {
         window.location.href = '/api/tasks/' + task.id + '/download';
       });
-      addButton(actions, '文件夹', '', function () { revealTask(task); });
-      addButton(actions, '删除', 'btn-danger', function () { removeTask(task); });
+      const folder = WS.iconButton('i-folder', '打开产物文件夹');
+      folder.addEventListener('click', function () { revealTask(task); });
+      const del = WS.iconButton('i-trash', '删除任务记录', 'danger');
+      del.addEventListener('click', function () { removeTask(task); });
+      act.append(preview, download, folder, del);
     } else {
-      addButton(actions, '重试', 'btn-accent', async function () {
+      const reason = task.error ? shortError(task.error)
+        : (task.status === 'cancelled' ? '已终止（服务端可能仍在解析，重试可命中缓存）'
+                                       : '已中断（重启前未完成，可重试）');
+      tr.appendChild(td('cell-err', reason, task.error || reason));
+
+      const retry = WS.iconButton('i-retry', '重试');
+      retry.addEventListener('click', async function () {
         try {
           await WS.postJSON('/api/tasks/' + task.id + '/retry', {});
           refresh();
         } catch (err) { WS.toast(err.message, 'err'); }
       });
-      addButton(actions, '文件夹', '', function () { revealTask(task); });
-      addButton(actions, '删除', 'btn-danger', function () { removeTask(task); });
+      const folder = WS.iconButton('i-folder', '打开产物文件夹');
+      folder.addEventListener('click', function () { revealTask(task); });
+      const del = WS.iconButton('i-trash', '删除任务记录', 'danger');
+      del.addEventListener('click', function () { removeTask(task); });
+      act.append(retry, folder, del);
     }
-    li.appendChild(actions);
-    return li;
+    tr.appendChild(act);
+    return tr;
   }
 
   function apply(groups) {
     const seen = new Set();
     GROUPS.forEach(function (group) {
       const tasks = groups[group] || [];
-      const list = document.getElementById('list-' + group);
+      const body = document.getElementById('list-' + group);
       tasks.forEach(function (task) {
         seen.add(task.id);
         const sig = rowSignature(task, group);
@@ -139,17 +140,19 @@
           rows.set(task.id, rebuilt);
           row = rebuilt;
         }
-        list.appendChild(row);  // 已存在节点被移动到末尾 -> 顺序与 tasks 一致
+        body.appendChild(row);  // 已存在节点被移动到末尾 -> 顺序与 tasks 一致
       });
-      document.getElementById('empty-' + group)
-        .classList.toggle('hidden', tasks.length > 0);
+      document.getElementById('block-' + group)
+        .classList.toggle('is-empty', tasks.length === 0);
       document.getElementById('count-' + group).textContent = tasks.length;
     });
     rows.forEach(function (row, id) {
       if (!seen.has(id)) { row.remove(); rows.delete(id); }
     });
-    const total = GROUPS.reduce(function (n, g) { return n + (groups[g] || []).length; }, 0);
-    document.getElementById('tasks-counts').textContent = total ? total + ' 条' : '';
+    /* 底部状态栏统计 */
+    document.getElementById('sb-queue').textContent = (groups.active || []).length;
+    document.getElementById('sb-done').textContent = (groups.done || []).length;
+    document.getElementById('sb-stopped').textContent = (groups.stopped || []).length;
   }
 
   let polling = false;

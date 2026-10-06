@@ -1,17 +1,17 @@
-/* 工作台：拖拽 / 选择文件 -> 上传 -> 待提交列表 -> 按当前参数提交任务。 */
+/* 工作台：整窗拖拽 / 选择文件 -> 上传 -> 待提交表格 -> 按选项条参数提交任务。 */
 (function () {
   'use strict';
 
-  const dropzone = document.getElementById('dropzone');
   const fileInput = document.getElementById('file-input');
-  const pendingBox = document.getElementById('pending-box');
-  const pendingList = document.getElementById('pending-list');
+  const pendingBlock = document.getElementById('pending-block');
+  const pendingBody = document.getElementById('pending-body');
   const pendingCount = document.getElementById('pending-count');
   const btnChoose = document.getElementById('btn-choose');
-  const btnClear = document.getElementById('btn-clear-pending');
   const btnSubmit = document.getElementById('btn-submit');
+  const btnClear = document.getElementById('btn-clear-pending');
   const submitHint = document.getElementById('submit-hint');
-  if (!dropzone) return;
+  const dropOverlay = document.getElementById('drop-overlay');
+  if (!pendingBody) return;
 
   const pending = [];  // {path, name, size} —— 已上传、待在 inbox 里等待提交
 
@@ -22,23 +22,38 @@
   }
 
   function renderPending() {
-    pendingList.innerHTML = '';
+    pendingBody.innerHTML = '';
     pending.forEach(function (item) {
-      const li = document.createElement('li');
-      li.className = 'pending-item';
-      const name = document.createElement('span');
+      const tr = document.createElement('tr');
+
+      const name = document.createElement('td');
+      name.className = 'cell-name';
       name.textContent = item.name;
-      li.appendChild(name);
-      const size = document.createElement('span');
-      size.className = 'pending-size';
+      name.title = item.name;
+      tr.appendChild(name);
+
+      const size = document.createElement('td');
+      size.className = 'cell-mono';
       size.textContent = formatSize(item.size);
-      li.appendChild(size);
-      pendingList.appendChild(li);
+      tr.appendChild(size);
+
+      const act = document.createElement('td');
+      act.className = 'cell-act';
+      const rm = WS.iconButton('i-x', '从待提交列表移除');
+      rm.addEventListener('click', function () {
+        pending.splice(pending.indexOf(item), 1);
+        renderPending();
+      });
+      act.appendChild(rm);
+      tr.appendChild(act);
+
+      pendingBody.appendChild(tr);
     });
     pendingCount.textContent = pending.length;
-    pendingBox.classList.toggle('hidden', pending.length === 0);
+    pendingBlock.classList.toggle('hidden', pending.length === 0);
     btnSubmit.disabled = pending.length === 0;
-    submitHint.textContent = pending.length ? '' : '先拖入文件';
+    submitHint.textContent = pending.length
+      ? pending.length + ' 个文件待解析' : '先添加文件';
   }
 
   async function uploadFiles(files) {
@@ -55,28 +70,37 @@
     }
   }
 
-  /* 拖拽 */
-  ['dragenter', 'dragover'].forEach(function (ev) {
-    dropzone.addEventListener(ev, function (e) {
-      e.preventDefault();
-      dropzone.classList.add('drag-over');
-    });
+  /* 整窗拖拽：文件拖到窗口任意位置即可（桌面工具惯例）。
+     dragenter/leave 成对计数，避免子元素间移动时提示层闪烁。 */
+  function hasFiles(e) {
+    return e.dataTransfer &&
+      Array.prototype.indexOf.call(e.dataTransfer.types || [], 'Files') >= 0;
+  }
+  let dragDepth = 0;
+  document.addEventListener('dragenter', function (e) {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    dragDepth += 1;
+    dropOverlay.classList.remove('hidden');
   });
-  ['dragleave', 'drop'].forEach(function (ev) {
-    dropzone.addEventListener(ev, function (e) {
-      e.preventDefault();
-      dropzone.classList.remove('drag-over');
-    });
+  document.addEventListener('dragover', function (e) {
+    if (hasFiles(e)) e.preventDefault();
   });
-  dropzone.addEventListener('drop', function (e) {
-    const files = Array.from((e.dataTransfer && e.dataTransfer.files) || []);
+  document.addEventListener('dragleave', function (e) {
+    if (!hasFiles(e)) return;
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (!dragDepth) dropOverlay.classList.add('hidden');
+  });
+  document.addEventListener('drop', function (e) {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    dragDepth = 0;
+    dropOverlay.classList.add('hidden');
+    const files = Array.from(e.dataTransfer.files || []);
     if (files.length) uploadFiles(files);
   });
-  dropzone.addEventListener('click', function () { fileInput.click(); });
-  btnChoose.addEventListener('click', function (e) {
-    e.stopPropagation();  // 避免冒泡到 dropzone 触发两次
-    fileInput.click();
-  });
+
+  btnChoose.addEventListener('click', function () { fileInput.click(); });
   fileInput.addEventListener('change', function () {
     uploadFiles(Array.from(fileInput.files || []));
     fileInput.value = '';

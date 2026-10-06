@@ -1,47 +1,77 @@
 {% extends "base.html" %}
 
 {% block content %}
-<section class="workspace" id="workspace">
-  <div class="dropzone" id="dropzone">
-    <input type="file" id="file-input" multiple accept=".pdf,.png,.jpg,.jpeg" hidden>
-    <div class="dropzone-inner">
-      <div class="dropzone-icon">⇣</div>
-      <p class="dropzone-title">拖入 PDF 到这里</p>
-      <p class="dropzone-sub">或 <button type="button" class="link-btn" id="btn-choose">点击选择文件</button>（支持多选）</p>
-    </div>
+<div class="options-bar">
+  <span class="options-label">解析档位</span>
+  <div class="seg" id="tier-group">
+    {% for tier in tiers %}
+    <label class="seg-item" title="{% if tier == 'flash' %}最快速，适合快速预览{% elif tier == 'basic' %}基础质量{% elif tier == 'standard' %}标准质量（推荐）{% else %}最高质量，最耗时{% endif %}">
+      <input type="radio" name="tier" value="{{ tier }}" {% if tier == default_tier %}checked{% endif %}>
+      <span>{{ tier }}</span>
+    </label>
+    {% endfor %}
   </div>
+  <span class="options-label">页码范围</span>
+  <input type="text" id="pages-input" class="input" value="all" placeholder="1-5,8"
+         title="all = 全部页面；也可写 1-5,8 指定范围">
+  <span class="options-hint" id="submit-hint">先添加文件</span>
+</div>
 
-  <div class="pending hidden" id="pending-box">
-    <div class="pending-head">
-      <span>待提交 <span class="group-count" id="pending-count">0</span></span>
+<main class="content">
+  <input type="file" id="file-input" multiple accept=".pdf,.png,.jpg,.jpeg" hidden>
+
+  <section class="block hidden is-empty" id="pending-block">
+    <header class="block-head">待提交 <span class="count" id="pending-count">0</span>
+      <span class="spacer"></span>
       <button type="button" class="link-btn" id="btn-clear-pending">清空</button>
+    </header>
+    <div class="table-wrap">
+      <table class="table">
+        <thead><tr><th>文件名</th><th class="w-90">大小</th><th class="w-60">操作</th></tr></thead>
+        <tbody id="pending-body"></tbody>
+      </table>
     </div>
-    <ul class="pending-list" id="pending-list"></ul>
-  </div>
+  </section>
 
-  <div class="params">
-    <div class="param-row">
-      <span class="param-label">解析档位</span>
-      <div class="tier-group" id="tier-group">
-        {% for tier in tiers %}
-        <label class="tier-option" title="{% if tier == 'flash' %}最快速，适合快速预览与元数据{% elif tier == 'basic' %}基础质量{% elif tier == 'standard' %}标准质量（推荐）{% else %}最高质量，显存占用最高{% endif %}">
-          <input type="radio" name="tier" value="{{ tier }}" {% if tier == default_tier %}checked{% endif %}>
-          <span>{{ tier }}</span>
-        </label>
-        {% endfor %}
-      </div>
+  <section class="block is-empty" id="block-active">
+    <header class="block-head">进行中 <span class="count" id="count-active">0</span></header>
+    <div class="table-wrap">
+      <table class="table">
+        <thead><tr>
+          <th>文件名</th><th class="w-90">档位</th><th class="w-150">进度</th><th class="w-220">状态</th><th class="w-70"></th>
+        </tr></thead>
+        <tbody id="list-active"></tbody>
+      </table>
     </div>
-    <div class="param-row">
-      <label class="param-label" for="pages-input">页码范围</label>
-      <input type="text" id="pages-input" class="text-input" placeholder="all（全部）；或 1-5,8" value="all">
-    </div>
-  </div>
+    <p class="empty" id="empty-active">暂无进行中的任务</p>
+  </section>
 
-  <div class="submit-row">
-    <button class="btn btn-primary btn-lg" id="btn-submit" disabled>开始解析</button>
-    <span class="submit-hint" id="submit-hint">先拖入文件</span>
-  </div>
-</section>
+  <section class="block is-empty" id="block-done">
+    <header class="block-head">已完成 <span class="count" id="count-done">0</span></header>
+    <div class="table-wrap">
+      <table class="table">
+        <thead><tr>
+          <th>文件名</th><th class="w-90">档位</th><th class="w-80">耗时</th><th class="w-80">图片</th><th class="w-150"></th>
+        </tr></thead>
+        <tbody id="list-done"></tbody>
+      </table>
+    </div>
+    <p class="empty" id="empty-done">暂无已完成的任务</p>
+  </section>
+
+  <section class="block is-empty" id="block-stopped">
+    <header class="block-head">已终止 <span class="count" id="count-stopped">0</span></header>
+    <div class="table-wrap">
+      <table class="table">
+        <thead><tr>
+          <th>文件名</th><th class="w-90">档位</th><th class="w-240">原因</th><th class="w-110">操作</th>
+        </tr></thead>
+        <tbody id="list-stopped"></tbody>
+      </table>
+    </div>
+    <p class="empty" id="empty-stopped">暂无失败 / 中断的任务</p>
+  </section>
+</main>
 {% endblock %}
 
 {% block scripts %}
