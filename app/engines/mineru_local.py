@@ -264,11 +264,14 @@ class MineruLocalClient:
 
     def _submit(self, pdf_path: Path, *, page_range: str, poll_timeout: float,
                 poll_interval: float, progress_cb, cancel_check) -> str:
-        # 必须显式传 page_range：省略时 doclib 按"默认前 10 页"解析，长文档被静默截断
-        data = self._request("POST", "/parses", json={
-            "path": str(pdf_path), "tier": self.tier,
-            "page_range": page_range, "force": False, "remote": False,
-        })
+        # PDF 必须显式传 page_range：省略时 doclib 按"默认前 10 页"解析，长文档
+        # 被静默截断；图片等非 PDF 则相反——传 page_range 会被拒（400
+        # page_range_invalid），省略即全文档解析。
+        payload: dict = {"path": str(pdf_path), "tier": self.tier,
+                         "force": False, "remote": False}
+        if pdf_path.suffix.lower() == ".pdf":
+            payload["page_range"] = page_range
+        data = self._request("POST", "/parses", json=payload)
         sha = str(data.get("sha256") or "")
         if not sha:
             raise MineruLocalError(f"本地 MinerU 未返回文档哈希：{data}")
