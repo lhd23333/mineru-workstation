@@ -35,6 +35,7 @@ WINDOW_WIDTH = 1360
 WINDOW_HEIGHT = 860
 MIN_SIZE = (640, 480)  # 保持远小于初始尺寸：高 DPI 下取值太近会把窗口顶小
 WINDOW_BG = "#f5f5f5"  # 与页面亮色 --bg 一致，压掉 WebView 首帧白闪
+ICON_PATH = ROOT / "assets" / "workstation.ico"  # tools/make-icon.py 生成
 
 # 单实例互斥体句柄必须活到进程结束，被回收就等于放开了锁
 _instance_guard: object = None
@@ -226,7 +227,8 @@ def main() -> int:
         webview.start(gui="edgechromium",
                       debug=os.environ.get("WORKSTATION_DEBUG", "") == "1",
                       private_mode=False,
-                      storage_path=str(_data_dir() / "webview"))
+                      storage_path=str(_data_dir() / "webview"),
+                      icon=str(ICON_PATH) if ICON_PATH.is_file() else None)
     finally:
         logger.info("窗口已关闭，正在停止本地服务")
         server.should_exit = True
