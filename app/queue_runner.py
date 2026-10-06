@@ -1,0 +1,115 @@
+"""后台任务执行器：单 worker 线程串行执行解析任务。
+
+- 单线程串行：8GB 显存 + MinerU 单租户，一次只跑一个解析
+- 取消：内存旗标；queued 任务被取到时直接置取消，running 任务由引擎在
+  轮询点检查（最多一个轮询间隔的延迟）
+- 进度与状态：引擎回调直接写 SQLite（2s 一次 UPDATE，WAL 下无压力）
+- 任何异常都收敛为任务失败，绝不崩掉 worker
+"""
+from __future__ import annotations
+
+import logging
+import queue
+import threading
+
+from . import store
+from .engines import mineru_local
+from .models import (
+    ACTIVE_STATUSES,
+    STATUS_CANCELLED,
+    STATUS_DONE,
+    STATUS_FAILED,
+    STATUS_RUNNING,
+)
+
+logger = logging.getLogger(__name__)
+
+_queue: "queue.Queue[str]" = queue.Queue()
+_cancel_flags: set[str] = set()
+_cancel_lock = threading.Lock()
+_worker: threading.Thread | None = None
+
+
+def start_worker() -> None:
+    """启动 worker 线程（幂等）。"""
+    global _worker
+    if _worker is not None and _worker.is_alive():
+        return
+    _worker = threading.Thread(target=_run_loop, name="task-worker", daemon=True)
+    _worker.start()
+    logger.info("任务执行器已启动")
+
+
+def submit(task_id: str) -> None:
+    _queue.put(task_id)
+
+
+def request_cancel(task_id: str) -> None:
+    with _cancel_lock:
+        _cancel_flags.add(task_id)
+
+
+def is_cancelled(task_id: str) -> bool:
+    with _cancel_lock:
+        return task_id in _cancel_flags
+
+
+def _run_loop() -> None:
+    while True:
+        task_id = _queue.get()
+        try:
+            _execute(task_id)
+        except Exception:  # noqa: BLE001 —— 执行器兜底：绝不因单任务异常退出
+            logger.exception("任务执行器异常: %s", task_id)
+        finally:
+            _queue.task_done()
+
+
+def _execute(task_id: str) -> None:
+    task = store.get_task(task_id)
+    if task is None:
+        return
+
+    # 排队期间被取消：直接落终态，不启动解析
+    if is_cancelled(task_id):
+        store.update_task(task_id, status=STATUS_CANCELLED, stage="已取消",
+                          finished_at=store.now_iso())
+        with _cancel_lock:
+            _cancel_flags.discard(task_id)
+        return
+
+    store.update_task(task_id, status=STATUS_RUNNING, progress=2,
+                      stage="启动中", started_at=store.now_iso())
+    try:
+        def progress_cb(percent: int, stage: str) -> None:
+            store.update_task(task_id, progress=percent, stage=stage)
+
+        def cancel_check() -> bool:
+            return is_cancelled(task_id)
+
+        client = mineru_local.MineruLocalClient(tier=task.params.get("tier"))
+        result = client.parse_to_dir(
+            task.input_path,
+            task.job_dir,
+            page_range=task.params.get("pages", "all"),
+            progress_cb=progress_cb,
+            cancel_check=cancel_check,
+        )
+        store.update_task(task_id, status=STATUS_DONE, progress=100,
+                          stage="完成", result=result,
+                          finished_at=store.now_iso())
+        logger.info("任务完成: %s (%s)", task_id, task.input_name)
+    except mineru_local.MineruCancelled:
+        # 服务端任务可能仍在解析——保留缓存，重试会直接命中
+        store.update_task(
+            task_id, status=STATUS_CANCELLED,
+            stage="已取消（服务端可能仍在解析，重试会命中缓存）",
+            finished_at=store.now_iso())
+        logger.info("任务被取消: %s", task_id)
+    except Exception as exc:  # noqa: BLE001 —— 失败进任务栏，不崩 worker
+        logger.exception("任务失败: %s", task_id)
+        store.update_task(task_id, status=STATUS_FAILED, error=str(exc),
+                          finished_at=store.now_iso())
+    finally:
+        with _cancel_lock:
+            _cancel_flags.discard(task_id)

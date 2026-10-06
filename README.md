@@ -1,0 +1,92 @@
+# MinerU 文件工作站（MinerU Workstation）
+
+> 把 PDF 变成真正可读的电子书 —— 基于本地 MinerU 的文档转换工作台。
+> 拖入 PDF，产出电纸书可读的 **EPUB / Markdown / TeX / 重排版**。
+
+**开发状态：M1 核心闭环可用**（拖入 PDF → 队列解析 → 实时进度 → 预览/下载）。规划与设计见 `docs/`。
+
+---
+
+## 为什么需要它
+
+直接把 PDF 丢给 Calibre 转 EPUB，质量是灾难性的 —— PDF 是排版格式，不是结构格式。正确的链路是：
+
+```
+PDF ──(MinerU 解析，保留结构/公式/表格)──▶ Markdown ──(Pandoc 等)──▶ EPUB / TeX / 重排 PDF
+```
+
+市面上每个环节的工具都存在（MinerU 解析、Pandoc 转换、Calibre 管理、k2pdfopt 重排），但**串成一条自动化流水线、面向电纸书阅读场景**的工具是空白。本项目就是这条流水线：
+
+- **本地优先**：全程离线，数据不出本机；MinerU 跑在你自己的 GPU 上
+- **电纸书友好**：EPUB 目录生成、公式保真、6-7 寸重排与 10 寸大屏规格预留
+- **可编排**：任务队列 + 可排序步骤卡片，批量处理整个文件夹
+- **监控到位**：MinerU 服务一键启停、GPU 显存、任务历史（解决"服务不常驻、重启要手动 start"的日常痛点）
+
+## 功能路线
+
+| 阶段 | 内容 | 状态 |
+|---|---|---|
+| M1 | 转换工作台：拖入文件 → 选档位 → 队列执行 → 实时进度 → 结果预览/下载 | ✅ 可用 |
+| M2 | 监控面板：MinerU 服务启停、GPU 显存、任务历史统计 | 规划 |
+| M3 | 输出链路：md→EPUB（目录/公式/图片）、md→TeX、扫描书→EPUB、k2pdfopt 重排 | 规划 |
+| M4 | 流水线与批量：步骤卡片管线、文件夹批量、监视目录 | 规划 |
+
+## 依赖
+
+- 核心：本地部署的 [MinerU](https://github.com/opendatalab/MinerU) 4.x（含本地 doclib 服务）
+- M3 起可选外部工具：Pandoc、Calibre（`ebook-convert`）、k2pdfopt、[pdf-craft](https://github.com/oomol-lab/pdf-craft)
+
+## 快速开始
+
+### 前置条件
+
+- Python 3.10+
+- 本机已部署 [MinerU](https://github.com/opendatalab/MinerU) 4.x（提供 `mineru` 命令与本地 doclib 服务）
+
+### 安装与启动（Windows）
+
+1. 双击 `安装.cmd`：创建独立 `.venv`、安装依赖、下载前端资源（marked / KaTeX）
+2. 双击 `启动.cmd`：浏览器打开 <http://127.0.0.1:8801>
+3. 首次使用点界面右上角「启动服务」拉起 MinerU —— 它不常驻，电脑重启后需要手动启动一次
+4. 拖入 PDF → 选解析档位 → 提交 → 完成后预览或下载 Markdown
+
+> 解析档位：`flash` 最快（适合快速预览）、`basic` / `standard` 均衡、`advanced` 质量最高（慢）。
+> 同一文件会命中 MinerU 哈希缓存：换档位重试不会重复解析已完成的页段。
+
+### 其他平台 / 手动安装
+
+```bash
+python -m venv .venv
+.venv/bin/pip install -r requirements.txt      # Windows: .venv\Scripts\pip
+.venv/bin/python tools/fetch_vendor.py         # 下载 marked / KaTeX，需要网络
+.venv/bin/python -m app.main
+```
+
+### 环境变量（可选）
+
+| 变量 | 默认 | 说明 |
+|---|---|---|
+| `WORKSTATION_PORT` | `8801` | HTTP 端口 |
+| `WORKSTATION_HOST` | `127.0.0.1` | 监听地址（默认仅本机可访问） |
+| `WORKSTATION_MINERU_URL` | `http://127.0.0.1:15980/api/v1` | MinerU doclib 服务地址 |
+| `WORKSTATION_MINERU_EXE` | 自动探测 | `mineru` 可执行文件路径（一键启停用） |
+| `WORKSTATION_MINERU_TIER` | `standard` | 默认解析档位 |
+| `WORKSTATION_DATA_DIR` | `./data` | 数据库目录 |
+| `WORKSTATION_WORKSPACE_DIR` | `./workspace` | 工作区（上传文件与产物） |
+
+### 测试 / 冒烟
+
+```bash
+.venv/Scripts/python -m pytest -q                      # 单元测试
+.venv/Scripts/python tools/e2e_smoke.py 某文件.pdf standard   # 端到端冒烟（需服务已启动）
+```
+
+## 技术栈
+
+- 后端：Python 3.12 · FastAPI · Jinja2 · SQLite（单机零运维）
+- 前端：原生 JS（零构建）· 单一样式表（`@layer` 分层 + 设计令牌）· 短轮询任务面板
+- 交互范式参考自作者的 [QuizForge](https://github.com/lhd23333/QuizForge) 项目
+
+## License
+
+[MIT](LICENSE)

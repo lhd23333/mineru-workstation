@@ -1,0 +1,9 @@
+[project]
+name = "mineru-workstation"
+version = "0.1.0"
+description = "基于本地 MinerU 的文档转换工作台：解析、队列、监控与电子书输出链路"
+requires-python = ">=3.10"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

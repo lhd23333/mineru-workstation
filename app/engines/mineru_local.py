@@ -1,0 +1,412 @@
+"""本地 MinerU（doclib HTTP API）客户端。
+
+移植并简化自配套 QuizForge 项目的 ``mineru_local.py``（同作者，已实战验证），
+保留全部踩坑修复，剥离试题加工特化逻辑（页眉页脚剔除、content_list 生成等）。
+
+流程：
+    1. POST /parses                提交解析（doclib 按文件哈希缓存，命中即复用）
+    2. GET  /parses?doc_ref=<sha>  轮询直到 done / superseded
+    3. GET  /docs/{sha}/content    游标分页拉 Markdown（next_request 驱动）
+    4. GET  /content?locator=...   图片定位符导出 PNG 到 images/，正文改相对引用
+
+保留的实战细节（来自原版注释，均有实测依据）：
+- GET /parses 会忽略 ids 参数，必须 doc_ref 过滤 + 本地按 id 核对，否则窗口
+  「恰好全是 done」会被误判为完成，拉内容时 404 not_cached
+- 分页完成条件以 next_request 为准（服务端还有后续页段时也会返回 truncated=False）
+- 图片引用替换必须整词匹配（str.replace 会把 block:1 前缀命中 block:13）
+- 本地回环必须 trust_env=False（Clash 等系统代理劫持 127.0.0.1 会莫名失败）
+- POST /parses 必须显式 page_range（省略时 doclib 默认只解析前 10 页）
+- 模块级锁串行化（8GB 显存单租户，一次只跑一个解析）
+
+相对原版的新增：进度回调 ``progress_cb(percent, stage)`` 与取消检查
+``cancel_check() -> bool``（任务面板需要）；服务启停封装 ``server_action()``。
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import threading
+import time
+from pathlib import Path
+
+import requests
+
+from .. import config
+from ..models import PROGRESS_CAP
+
+_CONTENT_LIMIT = 30000  # 单次 content 拉取字符上限；分页由 next_request 驱动
+_MAX_CONTENT_PAGES = 300  # 兜底页数上限（正常文档几十次分页内结束）
+
+# 面板进度制：提交 10 -> 解析 78 -> 正文 84 -> 图片 88(=CAP)；done 由编排层置 100
+_P_SUBMIT = 10
+_P_PARSE_MAX = 78
+_P_CONTENT_MAX = 84
+_P_IMAGES_MAX = PROGRESS_CAP
+
+# 图片定位符：doc:<short_id>/tier:<tier>/page:<n>[/<kind>:<n>]
+_LOCATOR_RE = re.compile(
+    r"doc:[0-9a-fA-F]{6,}/tier:[^/)\s]+/page:\d+(?:/[A-Za-z_]+:\d+)?")
+_LOCATOR_PARTS_RE = re.compile(
+    r"doc:[0-9a-fA-F]+/tier:[^/]+/page:(?P<page>\d+)"
+    r"(?:/[A-Za-z_]+:(?P<block>\d+))?")
+_MIME_EXT = {"image/png": ".png", "image/jpeg": ".jpg",
+             "image/webp": ".webp", "image/gif": ".gif"}
+
+_PARSE_LOCK = threading.Lock()
+
+# 解析阶段的"预期时长"（秒）：用于把等待时间映射成渐近进度条。实测 ~6.7s/页，
+# 240s 是中位数文档的粗略预期；只影响进度条观感，不影响正确性。
+_PARSE_EXPECTED_S = 240.0
+
+
+class MineruLocalError(RuntimeError):
+    """本地 MinerU 服务或解析错误。消息面向用户，可直接进任务错误栏。"""
+
+
+class MineruCancelled(RuntimeError):
+    """用户取消了任务。"""
+
+
+def _report(progress_cb, percent: int, stage: str) -> None:
+    if progress_cb is not None:
+        progress_cb(max(0, min(100, int(percent))), stage)
+
+
+def _check_cancel(cancel_check) -> None:
+    if cancel_check is not None and cancel_check():
+        raise MineruCancelled("任务已取消")
+
+
+def _ease(elapsed: float, expected: float, lo: int, hi: int) -> int:
+    """已用时间 -> [lo, hi] 的渐近进度：先快后慢，永不越界。"""
+    ratio = min(1.0, max(0.0, elapsed) / max(1.0, expected))
+    eased = 1.0 - (1.0 - ratio) ** 2
+    return min(hi, lo + int((hi - lo) * eased))
+
+
+def probe_server(base_url: str | None = None, timeout: float = 1.5) -> dict:
+    """探测本地 MinerU 服务可用性——不抛异常，供状态条与提交前检查。
+
+    返回 ``{"available", "running", "version", "error"}``。
+    服务未启动时一般毫秒级返回（连接被拒），最坏在 timeout 秒内返回。
+    """
+    url = (base_url or config.MINERU_BASE_URL).rstrip("/")
+    try:
+        with MineruLocalClient._session() as session:
+            resp = session.get(f"{url}/server/status", timeout=(1.0, timeout))
+        body = resp.json() if resp.status_code == 200 else {}
+    except (ValueError, OSError, requests.RequestException) as exc:
+        return {"available": False, "running": False, "version": "",
+                "error": f"本地 MinerU 服务未响应（{type(exc).__name__}）"}
+    if not bool(body.get("running")):
+        return {"available": False, "running": False, "version": "",
+                "error": "本地 MinerU 服务未在运行"}
+    return {"available": True, "running": True,
+            "version": str(body.get("version") or ""), "error": ""}
+
+
+def server_action(action: str, timeout: float = 120.0) -> dict:
+    """对本地 MinerU 服务执行 start/stop/restart（子进程调用 mineru.exe）。
+
+    已是目标状态时不重复操作（start 前先探测）。返回
+    ``{"ok": bool, "action": str, "detail": str}``；不抛异常。
+    """
+    if action not in ("start", "stop", "restart"):
+        return {"ok": False, "action": action, "detail": f"未知操作: {action}"}
+    exe = config.mineru_exe()
+    if not exe:
+        return {"ok": False, "action": action,
+                "detail": "未找到 mineru 可执行文件；请设置环境变量 WORKSTATION_MINERU_EXE"}
+    available = probe_server().get("available")
+    if action == "start" and available:
+        return {"ok": True, "action": action, "detail": "服务已在运行"}
+    if action == "stop" and not available:
+        return {"ok": True, "action": action, "detail": "服务本就未运行"}
+    kwargs: dict = {}
+    if os.name == "nt":
+        kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+    try:
+        proc = subprocess.run(
+            [exe, "server", action], capture_output=True, text=True,
+            encoding="utf-8", errors="replace", timeout=timeout, **kwargs)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return {"ok": False, "action": action, "detail": f"执行失败: {exc}"}
+    ok = proc.returncode == 0
+    detail = (proc.stdout or "").strip() or (proc.stderr or "").strip()
+    if not ok and not detail:
+        detail = f"退出码 {proc.returncode}"
+    return {"ok": ok, "action": action, "detail": detail[:500]}
+
+
+class MineruLocalClient:
+    """把本地 doclib 协议包装成项目统一形状的客户端（单文件解析）。"""
+
+    def __init__(self, tier: str | None = None, base_url: str | None = None):
+        self.tier = (tier or config.MINERU_DEFAULT_TIER).strip().lower()
+        self.base_url = (base_url or config.MINERU_BASE_URL).rstrip("/")
+
+    # ---------- 对外主入口 ----------
+
+    def parse_to_dir(
+        self,
+        pdf_path,
+        job_dir,
+        *,
+        page_range: str = "all",
+        progress_cb=None,
+        cancel_check=None,
+        poll_timeout: float = 3600.0,
+        poll_interval: float = 2.0,
+    ) -> dict:
+        """解析文件，产物写入 job_dir：``result.md`` + ``images/`` + ``meta.json``。
+
+        progress_cb(percent, stage) 报告进度（0..PROGRESS_CAP，done 由调用方置 100）；
+        cancel_check() 返回 True 时抛 MineruCancelled。返回 meta dict。
+        """
+        pdf_path = Path(pdf_path)
+        if not pdf_path.is_file():
+            raise MineruLocalError(f"文件不存在: {pdf_path}")
+        job_dir = Path(job_dir)
+        job_dir.mkdir(parents=True, exist_ok=True)
+        started = time.time()
+
+        _report(progress_cb, 2, "检查服务状态")
+        with _PARSE_LOCK:
+            self._ensure_server()
+            sha = self._submit(
+                pdf_path, page_range=page_range or "all",
+                poll_timeout=poll_timeout, poll_interval=poll_interval,
+                progress_cb=progress_cb, cancel_check=cancel_check)
+            md = self._fetch_markdown(
+                sha, progress_cb=progress_cb, cancel_check=cancel_check,
+                poll_interval=poll_interval)
+            md, image_count = self._materialize_images(
+                md, job_dir, progress_cb=progress_cb, cancel_check=cancel_check)
+
+        name = f"{pdf_path.stem}.md"
+        (job_dir / "result.md").write_text(md, encoding="utf-8")
+        meta = {
+            "sha256": sha,
+            "tier": self.tier,
+            "page_range": page_range or "all",
+            "md_name": name,
+            "image_count": image_count,
+            "elapsed_s": round(time.time() - started, 1),
+            "source_path": str(pdf_path),
+            "source_name": pdf_path.name,
+        }
+        (job_dir / "meta.json").write_text(
+            json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+        _report(progress_cb, _P_IMAGES_MAX,
+                f"完成（{meta['elapsed_s']}s，{image_count} 张图片）")
+        return meta
+
+    # ---------- 内部步骤 ----------
+
+    def _url(self, path: str) -> str:
+        return f"{self.base_url}{path}"
+
+    @staticmethod
+    def _session() -> requests.Session:
+        session = requests.Session()
+        # 本地回环绝不能走系统代理：Clash 等对 127.0.0.1 的劫持会失败得莫名其妙
+        session.trust_env = False
+        return session
+
+    def _request(self, method: str, path: str, *, params=None, json=None):
+        try:
+            with self._session() as session:
+                resp = session.request(method, self._url(path), params=params,
+                                       json=json, timeout=(5, 120))
+        except requests.RequestException as exc:
+            raise MineruLocalError(
+                f"本地 MinerU 请求失败（{method} {path}）：{exc}") from exc
+        if resp.status_code != 200:
+            detail = resp.text[:200]
+            try:
+                body = resp.json()
+                if isinstance(body, dict) and isinstance(body.get("error"), dict):
+                    error = body["error"]
+                    detail = f"{error.get('code', '')} {error.get('message', '')}".strip()
+            except ValueError:
+                pass
+            raise MineruLocalError(
+                f"本地 MinerU 接口异常 HTTP {resp.status_code}（{method} {path}）：{detail}")
+        try:
+            return resp.json()
+        except ValueError as exc:
+            raise MineruLocalError(
+                f"本地 MinerU 返回非 JSON（{method} {path}）") from exc
+
+    def _not_running_hint(self) -> str:
+        exe = config.mineru_exe() or "mineru"
+        return (f"本地 MinerU 服务未运行（{self.base_url}）。请先启动：\n"
+                f'  & "{exe}" server start')
+
+    def _ensure_server(self) -> None:
+        """服务不可用时给出可执行的启动命令，而不是裸 ConnectionError。"""
+        try:
+            with self._session() as session:
+                resp = session.get(self._url("/server/status"), timeout=(3, 10))
+            body = resp.json() if resp.status_code == 200 else {}
+        except (requests.RequestException, ValueError) as exc:
+            raise MineruLocalError(self._not_running_hint()) from exc
+        if not body.get("running"):
+            raise MineruLocalError(self._not_running_hint())
+
+    def _submit(self, pdf_path: Path, *, page_range: str, poll_timeout: float,
+                poll_interval: float, progress_cb, cancel_check) -> str:
+        # 必须显式传 page_range：省略时 doclib 按"默认前 10 页"解析，长文档被静默截断
+        data = self._request("POST", "/parses", json={
+            "path": str(pdf_path), "tier": self.tier,
+            "page_range": page_range, "force": False, "remote": False,
+        })
+        sha = str(data.get("sha256") or "")
+        if not sha:
+            raise MineruLocalError(f"本地 MinerU 未返回文档哈希：{data}")
+        if data.get("status") == "done":
+            _report(progress_cb, _P_PARSE_MAX, "命中缓存，直接取结果")
+            return sha
+
+        ids: list[int] = []
+        for key in ("wait_parse_ids", "created_parse_ids", "reused_parse_ids"):
+            for value in data.get(key) or []:
+                try:
+                    parsed = int(value)
+                except (TypeError, ValueError):
+                    continue
+                if parsed not in ids:
+                    ids.append(parsed)
+        if not ids:
+            raise MineruLocalError(
+                f"本地 MinerU 未返回待解析任务（status={data.get('status')}）：{data}")
+
+        _report(progress_cb, _P_SUBMIT, "解析任务已提交")
+        deadline = time.time() + max(30.0, float(poll_timeout))
+        started = time.time()
+        id_set = set(ids)
+        while True:
+            _check_cancel(cancel_check)
+            # doclib 的 GET /parses 会忽略 ids 参数（返回全表窗口）——必须用
+            # doc_ref 过滤，并在本地按 id 核对；缺任何一个都继续等待。
+            info = self._request("GET", "/parses", params={
+                "doc_ref": sha, "include_superseded": "true", "limit": 200,
+            })
+            mine = [p for p in (info.get("parses") or [])
+                    if p.get("id") in id_set]
+            failed = [p for p in mine if p.get("status") == "failed"]
+            if failed:
+                p = failed[0]
+                raise MineruLocalError(
+                    "本地 MinerU 解析失败：%s %s"
+                    % (p.get("error_code") or "", p.get("error_msg") or ""))
+            statuses = {int(p["id"]): str(p.get("status") or "")
+                        for p in mine if p.get("id") is not None}
+            if all(statuses.get(i) in ("done", "superseded") for i in ids):
+                _report(progress_cb, _P_PARSE_MAX, "解析完成")
+                return sha
+            elapsed = time.time() - started
+            _report(progress_cb,
+                    _ease(elapsed, _PARSE_EXPECTED_S, _P_SUBMIT, _P_PARSE_MAX),
+                    f"解析中（已等待 {int(elapsed)}s）")
+            if time.time() > deadline:
+                raise MineruLocalError(
+                    f"等待本地 MinerU 解析超时（{int(poll_timeout)}s，任务 {ids}）。"
+                    "服务可能仍在处理；稍后重试同一文件即可，已完成页段不会重复解析")
+            time.sleep(max(0.5, float(poll_interval)))
+
+    def _fetch_markdown(self, sha: str, *, progress_cb, cancel_check,
+                        wait_timeout: float = 300.0,
+                        poll_interval: float = 2.0) -> str:
+        """游标分页拉全 Markdown；完成条件以 next_request 为准。"""
+        chunks: list[str] = []
+        params: dict = {"tier": self.tier, "limit": _CONTENT_LIMIT}
+        deadline = time.time() + max(0.0, float(wait_timeout))
+        seen_cursors: set[tuple] = set()
+        for page_no in range(_MAX_CONTENT_PAGES):
+            _check_cancel(cancel_check)
+            while True:
+                try:
+                    data = self._request(
+                        "GET", f"/docs/{sha}/content", params=params)
+                    break
+                except MineruLocalError as exc:
+                    # 解析刚完成、页缓存尚未可见的边缘时序：在时限内重试等待
+                    if "not_cached" in str(exc) and time.time() < deadline:
+                        time.sleep(max(0.5, float(poll_interval)))
+                        continue
+                    raise
+            chunks.append(str(data.get("content") or ""))
+            nxt = data.get("next_request") or {}
+            cursor = tuple(str(nxt.get(k) or "") for k in
+                           ("page_range", "after", "locator"))
+            if not any(cursor) or cursor in seen_cursors:
+                _report(progress_cb, _P_CONTENT_MAX,
+                        f"内容已取全（{page_no + 1} 段）")
+                return "".join(chunks)
+            seen_cursors.add(cursor)
+            params = {"tier": self.tier, "limit": _CONTENT_LIMIT}
+            for key in ("page_range", "after", "locator"):
+                value = nxt.get(key)
+                if value:
+                    params[key] = value
+            _report(progress_cb,
+                    _ease(page_no + 1, 5.0, _P_PARSE_MAX, _P_CONTENT_MAX),
+                    f"下载内容（第 {page_no + 2} 段）")
+        raise MineruLocalError(
+            f"本地 MinerU 内容分页异常：超过 {_MAX_CONTENT_PAGES} 次仍未取完")
+
+    def _materialize_images(self, md: str, job_dir: Path, *, progress_cb,
+                            cancel_check) -> tuple[str, int]:
+        """把 doc: 定位符导出成 images/ 下真实文件，并把正文引用替换为相对路径。"""
+        locators: list[str] = []
+        for locator in _LOCATOR_RE.findall(md):
+            if locator not in locators:
+                locators.append(locator)
+        if not locators:
+            return md, 0
+        images_dir = job_dir / "images"
+        images_dir.mkdir(parents=True, exist_ok=True)
+        total = len(locators)
+        by_locator: dict[str, str] = {}
+        for idx, locator in enumerate(locators, start=1):
+            _check_cancel(cancel_check)
+            parts = _LOCATOR_PARTS_RE.match(locator)
+            page = parts.group("page") if parts else "0"
+            block = parts.group("block") if parts else None
+            stem = f"p{page}_b{block}" if block else f"p{page}"
+            existing = sorted(images_dir.glob(f"{stem}.*"))
+            if existing:
+                target = existing[0]  # 重试场景：已下载的图片直接复用
+            else:
+                data = self._request("GET", "/content", params={
+                    "locator": locator, "format": "image", "image_format": "png",
+                })
+                asset = data.get("asset") or {}
+                source = asset.get("path")
+                if not source or not Path(str(source)).is_file():
+                    raise MineruLocalError(
+                        f"本地 MinerU 图片导出失败：{locator}（asset.path={source}）")
+                ext = _MIME_EXT.get(str(asset.get("mime_type") or ""), ".png")
+                target = images_dir / f"{stem}{ext}"
+                try:
+                    shutil.copy2(str(source), target)
+                except OSError as exc:
+                    raise MineruLocalError(
+                        f"本地 MinerU 图片落地失败：{locator} -> {target}（{exc}）") from exc
+            by_locator[locator] = target.name
+            _report(progress_cb,
+                    _ease(idx, total, _P_CONTENT_MAX, _P_IMAGES_MAX),
+                    f"导出图片（{idx}/{total}）")
+
+        # 必须整词替换：str.replace 的子串语义会把 block:1 前缀命中 block:13，
+        # 产出 images/p3_b1.png3 这类坏引用
+        def _replace(match: "re.Match") -> str:
+            name = by_locator.get(match.group(0))
+            return f"images/{name}" if name else match.group(0)
+
+        md = _LOCATOR_RE.sub(_replace, md)
+        return md, total

@@ -1,0 +1,42 @@
+# === Python ===
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# === Node（前端构建，若启用） ===
+node_modules/
+dist/
+*.tsbuildinfo
+
+# === 运行时数据与产物（本地生成，不入库） ===
+data/
+workspace/
+*.db
+*.sqlite3
+*.db-journal
+*.db-wal
+
+# === 环境与密钥 ===
+.env
+.env.*
+!.env.example
+*.local
+
+# === 日志与临时文件 ===
+*.log
+logs/
+tmp/
+*.tmp
+
+# === IDE / 系统 ===
+.idea/
+.vscode/
+*.swp
+Thumbs.db
+desktop.ini
+.DS_Store

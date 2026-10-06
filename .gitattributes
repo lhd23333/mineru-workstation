@@ -1,0 +1,14 @@
+# 跨平台换行统一：源码/文档用 LF，Windows 脚本用 CRLF
+* text=auto eol=lf
+
+*.ps1 text eol=crlf
+*.cmd text eol=crlf
+*.bat text eol=crlf
+
+# 二进制文件不要做换行转换
+*.png binary
+*.jpg binary
+*.ico binary
+*.pdf binary
+*.epub binary
+*.woff2 binary

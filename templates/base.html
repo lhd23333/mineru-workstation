@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}MinerU 文件工作站{% endblock %}</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <!-- 公式渲染（可选，缺失时预览降级为纯文本） -->
+  <link rel="stylesheet" href="/static/vendor/katex/katex.min.css">
+</head>
+<body>
+  <div class="app">
+    <header class="status-bar">
+      <div class="brand">
+        <span class="brand-dot"></span>
+        <span class="brand-name">MinerU 文件工作站</span>
+      </div>
+      <div class="status-items">
+        <span class="status-item">
+          <span class="dot dot-unknown" id="mineru-dot"></span>
+          <span id="mineru-status-text">正在探测服务…</span>
+        </span>
+        <span class="status-actions">
+          <button class="btn btn-ghost btn-sm" id="btn-server-start">启动服务</button>
+          <button class="btn btn-ghost btn-sm" id="btn-server-stop">停止服务</button>
+        </span>
+      </div>
+    </header>
+
+    <main class="main-grid">
+      {% block content %}{% endblock %}
+
+      <aside class="tasks-panel" id="tasks-panel">
+        <div class="tasks-header">
+          <h2>任务</h2>
+          <span class="tasks-counts" id="tasks-counts"></span>
+        </div>
+        <section class="task-group">
+          <h3>进行中 <span class="group-count" id="count-active">0</span></h3>
+          <ul class="task-list" id="list-active"></ul>
+          <p class="empty-hint" id="empty-active">暂无进行中的任务</p>
+        </section>
+        <section class="task-group">
+          <h3>已完成 <span class="group-count" id="count-done">0</span></h3>
+          <ul class="task-list" id="list-done"></ul>
+          <p class="empty-hint" id="empty-done">暂无已完成的任务</p>
+        </section>
+        <section class="task-group">
+          <h3>已终止 <span class="group-count" id="count-stopped">0</span></h3>
+          <ul class="task-list" id="list-stopped"></ul>
+          <p class="empty-hint" id="empty-stopped">暂无失败 / 中断的任务</p>
+        </section>
+      </aside>
+    </main>
+  </div>
+
+  <!-- 预览弹层 -->
+  <div class="preview-overlay hidden" id="preview-overlay">
+    <div class="preview-panel">
+      <header class="preview-header">
+        <span class="preview-title" id="preview-title">预览</span>
+        <div class="preview-actions">
+          <button class="btn btn-ghost btn-sm" id="preview-download">下载 .md</button>
+          <button class="btn btn-ghost btn-sm" id="preview-close">关闭</button>
+        </div>
+      </header>
+      <div class="preview-body" id="preview-body"></div>
+    </div>
+  </div>
+
+  <div class="toast-container" id="toast-container"></div>
+
+  <!-- vendor（可选，缺失时对应功能自动降级） -->
+  <script src="/static/vendor/marked.min.js"></script>
+  <script src="/static/vendor/katex/katex.min.js"></script>
+  <script src="/static/vendor/katex/contrib/auto-render.min.js"></script>
+  <script src="/static/js/app-common.js"></script>
+  <script src="/static/js/status-bar.js"></script>
+  {% block scripts %}{% endblock %}
+</body>
+</html>

@@ -1,0 +1,52 @@
+{% extends "base.html" %}
+
+{% block content %}
+<section class="workspace" id="workspace">
+  <div class="dropzone" id="dropzone">
+    <input type="file" id="file-input" multiple accept=".pdf,.png,.jpg,.jpeg" hidden>
+    <div class="dropzone-inner">
+      <div class="dropzone-icon">⇣</div>
+      <p class="dropzone-title">拖入 PDF 到这里</p>
+      <p class="dropzone-sub">或 <button type="button" class="link-btn" id="btn-choose">点击选择文件</button>（支持多选）</p>
+    </div>
+  </div>
+
+  <div class="pending hidden" id="pending-box">
+    <div class="pending-head">
+      <span>待提交 <span class="group-count" id="pending-count">0</span></span>
+      <button type="button" class="link-btn" id="btn-clear-pending">清空</button>
+    </div>
+    <ul class="pending-list" id="pending-list"></ul>
+  </div>
+
+  <div class="params">
+    <div class="param-row">
+      <span class="param-label">解析档位</span>
+      <div class="tier-group" id="tier-group">
+        {% for tier in tiers %}
+        <label class="tier-option" title="{% if tier == 'flash' %}最快速，适合快速预览与元数据{% elif tier == 'basic' %}基础质量{% elif tier == 'standard' %}标准质量（推荐）{% else %}最高质量，显存占用最高{% endif %}">
+          <input type="radio" name="tier" value="{{ tier }}" {% if tier == default_tier %}checked{% endif %}>
+          <span>{{ tier }}</span>
+        </label>
+        {% endfor %}
+      </div>
+    </div>
+    <div class="param-row">
+      <label class="param-label" for="pages-input">页码范围</label>
+      <input type="text" id="pages-input" class="text-input" placeholder="all（全部）；或 1-5,8" value="all">
+    </div>
+  </div>
+
+  <div class="submit-row">
+    <button class="btn btn-primary btn-lg" id="btn-submit" disabled>开始解析</button>
+    <span class="submit-hint" id="submit-hint">先拖入文件</span>
+  </div>
+</section>
+{% endblock %}
+
+{% block scripts %}
+<script>window.WORKSTATION_BOOTSTRAP_TASKS = {{ bootstrap_tasks | tojson }};</script>
+<script src="/static/js/workspace.js"></script>
+<script src="/static/js/tasks-panel.js"></script>
+<script src="/static/js/preview.js"></script>
+{% endblock %}
