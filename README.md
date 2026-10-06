@@ -38,7 +38,7 @@ PDF ──(MinerU 解析，保留结构/公式/表格)──▶ Markdown ──(
 
 ## 快速开始
 
-> 运行形态（原型阶段）：**源码直跑，无构建步骤** —— 双击 `启动.cmd` 永远运行本目录最新代码（改完 Python 重启即生效）。服务已在运行时重复双击不会冲突，只会再打开一个页面。
+> 运行形态（原型阶段）：**源码直跑，无构建步骤** —— 双击 `启动.cmd` / 桌面快捷方式，打开的是**独立桌面窗口**（pywebview + 系统 WebView2，无浏览器介入），永远运行本目录最新代码（改完 Python 重启即生效）。应用已在运行时重复双击不会重复启动，只会唤起已有窗口。
 
 ### 前置条件
 
@@ -47,9 +47,9 @@ PDF ──(MinerU 解析，保留结构/公式/表格)──▶ Markdown ──(
 
 ### 安装与启动（Windows）
 
-1. 双击 `安装.cmd`：创建独立 `.venv`、安装依赖、下载前端资源（marked / KaTeX）
-2. 双击 `启动.cmd`：浏览器打开 <http://127.0.0.1:8801>
-3. 首次使用点界面右上角「启动服务」拉起 MinerU —— 它不常驻，电脑重启后需要手动启动一次
+1. 双击 `安装.cmd`：创建独立 `.venv`、安装依赖（含桌面窗口）、下载前端资源、创建桌面快捷方式
+2. 双击桌面「MinerU 文件工作站」或 `启动.cmd`：独立应用窗口打开（不需要浏览器）
+3. 首次使用点工具栏右侧「启动服务」拉起 MinerU —— 它不常驻，电脑重启后需要手动启动一次
 4. 拖入 PDF → 选解析档位 → 提交 → 完成后预览或下载 Markdown
 
 > 解析档位：`flash` 最快（适合快速预览）、`basic` / `standard` 均衡、`advanced` 质量最高（慢）。
@@ -59,16 +59,23 @@ PDF ──(MinerU 解析，保留结构/公式/表格)──▶ Markdown ──(
 
 ```bash
 python -m venv .venv
-.venv/bin/pip install -r requirements.txt      # Windows: .venv\Scripts\pip
-.venv/bin/python tools/fetch_vendor.py         # 下载 marked / KaTeX，需要网络
-.venv/bin/python -m app.main
+.venv/bin/pip install -r requirements-desktop.txt   # Windows: .venv\Scripts\pip
+.venv/bin/python tools/fetch_vendor.py              # 下载 marked / KaTeX，需要网络
+.venv/bin/python desktop.py                         # 桌面窗口（Linux 需要系统 GTK/Qt 依赖）
+```
+
+纯浏览器 / 无界面服务模式（开发调试用，固定端口 8801）：
+
+```bash
+.venv/bin/pip install -r requirements.txt
+.venv/bin/python -m app.main    # 浏览器访问 http://127.0.0.1:8801
 ```
 
 ### 环境变量（可选）
 
 | 变量 | 默认 | 说明 |
 |---|---|---|
-| `WORKSTATION_PORT` | `8801` | HTTP 端口 |
+| `WORKSTATION_PORT` | `8801` | 服务模式端口（桌面窗口模式用系统随机空闲端口，不占此项） |
 | `WORKSTATION_HOST` | `127.0.0.1` | 监听地址（默认仅本机可访问） |
 | `WORKSTATION_MINERU_URL` | `http://127.0.0.1:15980/api/v1` | MinerU doclib 服务地址 |
 | `WORKSTATION_MINERU_EXE` | 自动探测 | `mineru` 可执行文件路径（一键启停用） |
@@ -86,8 +93,9 @@ python -m venv .venv
 ## 技术栈
 
 - 后端：Python 3.12 · FastAPI · Jinja2 · SQLite（单机零运维）
+- 桌面壳：pywebview + 系统 WebView2（不捆绑 Chromium；桌面壳只负责窗口与进程生命周期）
 - 前端：原生 JS（零构建）· 单一样式表（`@layer` 分层 + 设计令牌）· 短轮询任务面板
-- 交互范式参考自作者的 [QuizForge](https://github.com/lhd23333/QuizForge) 项目
+- 交互与桌面化范式参考自作者的 [QuizForge](https://github.com/lhd23333/QuizForge) 项目
 
 ## License
 

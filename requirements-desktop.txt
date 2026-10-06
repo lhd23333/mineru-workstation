@@ -1,0 +1,4 @@
+-r requirements.txt
+
+# 独立桌面窗口；Windows 使用系统 WebView2，不捆绑 Chromium。
+pywebview==6.2.1

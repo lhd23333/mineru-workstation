@@ -19,8 +19,8 @@ if exist ".venv\Scripts\python.exe" (
   if errorlevel 1 ( echo [错误] venv 创建失败 & pause & exit /b 1 )
 )
 
-echo [2/4] 安装 Python 依赖（清华源）...
-".venv\Scripts\python.exe" -m pip install -r requirements.txt -i https://pypi.tuna.tsinghua.edu.cn/simple
+echo [2/4] 安装 Python 依赖（含桌面窗口，清华源）...
+".venv\Scripts\python.exe" -m pip install -r requirements-desktop.txt -i https://pypi.tuna.tsinghua.edu.cn/simple
 if errorlevel 1 ( echo [错误] 依赖安装失败 & pause & exit /b 1 )
 
 echo [3/4] 下载前端资源（marked / KaTeX，需要网络）...

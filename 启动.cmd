@@ -8,10 +8,10 @@ if not exist ".venv\Scripts\python.exe" (
   exit /b 1
 )
 echo.
-echo  MinerU 文件工作站正在启动，浏览器稍后自动打开...
-echo  服务地址  http://127.0.0.1:8801（关闭本窗口即停止服务）
+echo  MinerU 文件工作站正在启动桌面窗口...
+echo  （本窗口保留启动日志；关闭应用窗口即退出）
 echo.
-".venv\Scripts\python.exe" -m app.main
+".venv\Scripts\python.exe" desktop.py
 if errorlevel 1 (
   echo.
   echo [已退出] 上方如有错误信息，请截图反馈。
