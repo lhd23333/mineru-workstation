@@ -1,4 +1,5 @@
 @echo off
+chcp 65001 >nul
 rem MinerU 文件工作站 首次安装：创建独立 venv、装依赖、下载前端资源
 cd /d "%~dp0"
 where python >nul 2>nul

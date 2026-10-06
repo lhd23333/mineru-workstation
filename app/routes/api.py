@@ -44,6 +44,14 @@ def _get_or_404(task_id: str):
     return task
 
 
+# ---------- 基础 ----------
+
+@router.get("/ping")
+def ping():
+    """轻量存活指纹：启动器据此识别"本工作站已在运行"，避免重复实例抢端口。"""
+    return {"ok": True, "app": "mineru-workstation", "port": config.PORT}
+
+
 # ---------- 上传 ----------
 
 @router.post("/upload")
