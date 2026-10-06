@@ -30,5 +30,5 @@ echo [4/4] 创建桌面快捷方式 ...
 powershell -NoProfile -Command "$s = New-Object -ComObject WScript.Shell; $l = $s.CreateShortcut([Environment]::GetFolderPath('Desktop') + '\MinerU 文件工作站.lnk'); $l.TargetPath = '%~dp0启动.cmd'; $l.WorkingDirectory = '%~dp0'; $l.Description = 'MinerU 文件工作站（源码直跑）'; $l.Save()"
 
 echo.
-echo 安装完成。双击桌面「MinerU 文件工作站」或本目录 启动.cmd 即可使用（默认 http://127.0.0.1:8801）。
+echo 安装完成。双击桌面「MinerU 文件工作站」或本目录 启动.cmd 即可打开应用窗口。
 pause
