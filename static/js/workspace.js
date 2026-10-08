@@ -15,6 +15,7 @@
   const texOptions = document.getElementById('tex-options');
   const texModeSelect = document.getElementById('tex-mode-select');
   const tocColumnsSelect = document.getElementById('toc-columns-select');
+  const photoScanCheck = document.getElementById('photo-scan-check');
   const texTitleInput = document.getElementById('tex-title-input');
   const texAuthorInput = document.getElementById('tex-author-input');
   const coverInput = document.getElementById('cover-input');
@@ -182,6 +183,7 @@
       base.toc_columns = parseInt(tocColumnsSelect.value, 10) || 1;
       base.title = texTitleInput.value.trim();
       base.author = texAuthorInput.value.trim();
+      base.photo_scan = !!(photoScanCheck && photoScanCheck.checked);
       if (cover) base.cover_path = cover.path;
     }
     btnSubmit.disabled = true;

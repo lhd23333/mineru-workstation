@@ -38,6 +38,7 @@ class CreateTaskPayload(BaseModel):
     title: str | None = None       # tex 任务：书名（可选，默认取文件名）
     author: str | None = None      # tex 任务：作者（可选）
     cover_path: str | None = None  # tex 任务：封面图（须为上传目录内的图片，可选）
+    photo_scan: bool | None = None  # tex 任务：启用黑白扫描化预处理（仅 PDF，可选）
 
 
 class ServerActionPayload(BaseModel):
@@ -83,7 +84,8 @@ def _validate_tex_params(payload: CreateTaskPayload, input_path: Path) -> dict:
                      f"（可选：{exts}）")
         cover_path = str(cover)
     return {"mode": tex_mode, "toc_columns": toc_columns, "title": title,
-            "author": author, "cover_path": cover_path}
+            "author": author, "cover_path": cover_path,
+            "photo_scan": bool(payload.photo_scan)}
 
 
 # ---------- 基础 ----------

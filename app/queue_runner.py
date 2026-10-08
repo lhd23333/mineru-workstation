@@ -98,6 +98,7 @@ def _execute(task_id: str) -> None:
                 author=task.params.get("author"),
                 cover_path=task.params.get("cover_path"),
                 toc_columns=task.params.get("toc_columns", 1),
+                use_photo_scan=bool(task.params.get("photo_scan", False)),
                 progress_cb=progress_cb,
                 cancel_check=cancel_check,
             )

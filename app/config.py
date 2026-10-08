@@ -72,6 +72,28 @@ def scan2tex_python() -> str | None:
     return str(py) if py.is_file() else None
 
 
+def photo_scan_script() -> Path | None:
+    """「黑白扫描化」预处理入口（工具/photo2scan.py）；仓库无效时 None。"""
+    root = scan2tex_dir()
+    if root is None:
+        return None
+    script = root / "工具" / "photo2scan.py"
+    return script if script.is_file() else None
+
+
+def photo_scan_python() -> str | None:
+    """photo2scan 专用解释器（扫描化实验 .venv：cv2 + rapidocr + pymupdf）。
+
+    注意与 scan2tex_python 是两套环境：TeX 工具链在仓库根 .venv，
+    拍照线链路在 调研/扫描化实验/.venv。
+    """
+    root = scan2tex_dir()
+    if root is None:
+        return None
+    py = root / "调研" / "扫描化实验" / ".venv" / "Scripts" / "python.exe"
+    return str(py) if py.is_file() else None
+
+
 def xelatex_exe() -> str | None:
     """定位 xelatex：显式环境变量 > 默认 MiKTeX 路径 > PATH。"""
     env = os.environ.get("WORKSTATION_XELATEX")

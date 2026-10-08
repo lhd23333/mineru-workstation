@@ -30,6 +30,14 @@
     <option value="book" selected>整体重排</option>
     <option value="perpage">逐页重排</option>
   </select>
+  <span class="options-label">预处理</span>
+  <div class="seg">
+    <label class="seg-item"
+           title="勾选后先将 PDF 逐页黑白扫描化（方向归一 → 矫正 → 二值化），再解析重排；适合拍照 / 翻拍书页，整书耗时较长">
+      <input type="checkbox" id="photo-scan-check">
+      <span>黑白扫描化</span>
+    </label>
+  </div>
   <span class="options-label">目录</span>
   <select id="toc-columns-select" class="input"
           title="目录排版栏数：单栏=每行一条（默认）；双栏=标题跨栏、条目两栏（更紧凑）">

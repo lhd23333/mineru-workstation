@@ -2,9 +2,11 @@
 
 subprocess 调用「影印书处理」仓库的工具链（不复制代码；位置见 config.scan2tex_dir）：
 
-    1. MinerU 解析（复用 MineruLocalClient）                    进度 2..55
+    0. （可选）黑白扫描化预处理：photo2scan.py 逐页（方向归一→L1→二值）   进度 2..20
+       → job_dir/<stem>_scan.pdf（勾选后替换 input_path，后续步骤全部基于它）
+    1. MinerU 解析（复用 MineruLocalClient）                    进度 2..55 / 22..55
        → job_dir/result.json + images/（doclib 原位图，辅产物）
-    2. json_to_readable.py --crop-images（按 bbox 从原 PDF 裁图） 55..58
+    2. json_to_readable.py --crop-images（按 bbox 从（扫描化）PDF 裁图） 55..58
        → images/ 下「图X.Y.png」（json_to_tex 引用的命名）
     3. json_to_tex.py（生成整书 tex；整体 / 逐页两种模式）        58..62
     4. xelatex ×2（编译 PDF）                                   62..88
@@ -12,8 +14,9 @@ subprocess 调用「影印书处理」仓库的工具链（不复制代码；位
 产物：整体模式 book.tex + book.pdf；逐页模式 perpage/（pNNNN.tex 片段 + _preamble.tex
 + main.tex）+ perpage/main.pdf。reflow.json 记录产物清单与统计（作为任务 result）。
 
-取消：解析阶段由 MineruLocalClient 的轮询点检查；各步骤之间有显式检查点
-（子命令本身较短，不打断运行中的子进程）。
+取消：解析阶段由 MineruLocalClient 的轮询点检查；扫描化阶段由 photo_scan 逐行
+检查并杀进程树；各步骤之间有显式检查点（其余子命令本身较短，不打断运行中的
+子进程）。
 """
 from __future__ import annotations
 
@@ -27,12 +30,14 @@ from pathlib import Path
 
 from .. import config
 from ..models import PROGRESS_CAP
-from . import mineru_local
+from . import mineru_local, photo_scan
 
 logger = logging.getLogger(__name__)
 
 # 进度分段（顶层上限 PROGRESS_CAP=88，done 由执行器置 100）
-_P_PARSE_LO, _P_PARSE_HI = 2, 55
+_P_PREP_LO, _P_PREP_HI = 2, 20     # 黑白扫描化预处理（可选项）
+_P_PARSE_LO, _P_PARSE_HI = 2, 55   # 默认解析段
+_P_PARSE_LO_PS = 22                # 勾选扫描化时的解析段起点（终点同上）
 _P_IMAGES = 58
 _P_TEX = 62
 _P_COMPILE1 = 68
@@ -63,6 +68,7 @@ def reflow_to_dir(
     author: str | None = None,
     cover_path: str | None = None,
     toc_columns: int = 1,
+    use_photo_scan: bool = False,
     progress_cb=None,
     cancel_check=None,
 ) -> dict:
@@ -99,9 +105,25 @@ def reflow_to_dir(
             "未找到 xelatex（需要 MiKTeX / TeX Live）。"
             "请安装并加入 PATH，或用环境变量 WORKSTATION_XELATEX 指定")
 
-    # 1) MinerU 解析：引擎内部 0..88 线性映射到 2..55
+    # 0) 可选：黑白扫描化预处理（产出扫描化 PDF 替换 input_path，后续全部基于它）
+    if use_photo_scan:
+        _report(progress_cb, _P_PREP_LO,
+                "黑白扫描化预处理（逐页处理，整书较慢，请耐心）")
+        try:
+            input_path = photo_scan.preprocess_pdf(
+                input_path, job_dir,
+                progress_cb=lambda p, s: _report(
+                    progress_cb, _lerp(p, _P_PREP_LO, _P_PREP_HI), s),
+                cancel_check=cancel_check)
+        except photo_scan.PhotoScanCancelled:
+            raise TexReflowCancelled("任务已取消") from None
+        _check_cancel(cancel_check)
+
+    # 1) MinerU 解析：引擎内部 0..88 线性映射（勾选扫描化时 22..55，否则 2..55）
+    parse_lo = _P_PARSE_LO_PS if use_photo_scan else _P_PARSE_LO
+
     def parse_cb(percent: int, stage: str) -> None:
-        _report(progress_cb, _lerp(percent, _P_PARSE_LO, _P_PARSE_HI), stage)
+        _report(progress_cb, _lerp(percent, parse_lo, _P_PARSE_HI), stage)
 
     client = mineru_local.MineruLocalClient(tier=tier)
     meta = client.parse_to_dir(
@@ -166,6 +188,7 @@ def reflow_to_dir(
     summary = {
         "mode": mode,
         "toc_columns": toc_columns,
+        "photo_scan": bool(use_photo_scan),
         "title": title_s,
         "author": (author or "").strip() or None,
         "has_cover": bool(cover_path),
