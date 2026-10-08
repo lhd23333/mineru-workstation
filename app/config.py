@@ -38,6 +38,8 @@ TIERS = ("flash", "basic", "standard", "advanced")
 SCAN2TEX_DIR_DEFAULT = r"D:\data\学习\清华\课程资料\大二上\个人项目\影印书处理"
 # 重排模式：book=整体重排 / perpage=逐页重排（UI 下拉与后端校验共用同一来源）
 TEX_MODES = ("book", "perpage")
+# 目录栏数：1=单栏（默认）/ 2=双栏（UI 下拉与后端校验共用同一来源）
+TOC_COLUMNS = (1, 2)
 # 封面图允许的格式（与 json_to_tex.py 的 _COVER_EXTS 一致）
 COVER_EXTENSIONS = {".png", ".jpg", ".jpeg", ".pdf"}
 XELATEX_EXE_DEFAULT = (

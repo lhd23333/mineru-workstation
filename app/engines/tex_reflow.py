@@ -62,6 +62,7 @@ def reflow_to_dir(
     title: str | None = None,
     author: str | None = None,
     cover_path: str | None = None,
+    toc_columns: int = 1,
     progress_cb=None,
     cancel_check=None,
 ) -> dict:
@@ -82,6 +83,9 @@ def reflow_to_dir(
     mode = (mode or "book").strip().lower()
     if mode not in config.TEX_MODES:
         raise TexReflowError(f"未知重排模式：{mode}")
+    toc_columns = int(toc_columns)
+    if toc_columns not in config.TOC_COLUMNS:
+        raise TexReflowError(f"未知目录栏数：{toc_columns}")
 
     scan_root = config.scan2tex_dir()
     py = config.scan2tex_python()
@@ -126,6 +130,9 @@ def reflow_to_dir(
         args += ["--author", author.strip()]
     if cover_path:
         args += ["--cover-image", str(cover_path)]
+    if toc_columns == 2:
+        # 仅双栏显式传参：旧版工具链（不认该参数）下默认单栏路径仍能跑
+        args += ["--toc-columns", "2"]
     if mode == "book":
         args += ["-o", str(job_dir / "book.tex")]
         compile_dir, compile_target = job_dir, "book.tex"
@@ -158,6 +165,7 @@ def reflow_to_dir(
     # 5) 汇总（reflow.json 与任务 result 同一份）
     summary = {
         "mode": mode,
+        "toc_columns": toc_columns,
         "title": title_s,
         "author": (author or "").strip() or None,
         "has_cover": bool(cover_path),

@@ -1,12 +1,13 @@
 """端到端冒烟（TeX 重排）：上传 PDF → 提交 tex 任务 → 轮询 → 校验产物与下载路由。
 
-用法：.venv\\Scripts\\python.exe tools\\e2e_tex_reflow.py <pdf路径> [--cover 封面图] [--mode book|perpage|both]
+用法：.venv\\Scripts\\python.exe tools\\e2e_tex_reflow.py <pdf路径> [--cover 封面图] [--mode book|perpage|both] [--toc-columns 1|2]
 
 前置：工作站服务已在本机 8801 运行（python -m app.main），且 MinerU 服务、
 xelatex、「影印书处理」工具链可用（TeX 重排依赖，见 README 环境变量表）。
 
-校验内容：任务终态 done（error 空）、result 字段齐全、下载 artifact=pdf/tex/zip
-的状态码与内容（PDF 头 %PDF-、book.tex 含 \\title〔带封面时含 titlepage〕、
+校验内容：任务终态 done（error 空）、result 字段齐全（toc_columns 与请求一致）、
+下载 artifact=pdf/tex/zip 的状态码与内容（PDF 头 %PDF-、book.tex 含 \\title
+〔带封面时含 titlepage；目录栏数=2 须含 multicols 多栏块、=1 不得含〕、
 zip 成员含 main.tex/_preamble.tex；book 模式请求 zip 应被拒绝 400）。
 """
 from __future__ import annotations
@@ -64,11 +65,13 @@ def _download(base: str, task_id: str, artifact: str) -> requests.Response:
 
 
 def _run_stage(base: str, pdf: Path, tier: str, label: str, mode: str,
-               cover: Path | None, timeout: float) -> int:
-    print(f"== {label}（mode={mode}，cover={bool(cover)}）==")
+               cover: Path | None, timeout: float,
+               toc_columns: int = 1) -> int:
+    print(f"== {label}（mode={mode}，cover={bool(cover)}，"
+          f"toc_columns={toc_columns}）==")
     up = _upload(base, pdf)
     payload = {"input_path": up["path"], "tier": tier, "pages": "all",
-               "kind": "tex", "tex_mode": mode,
+               "kind": "tex", "tex_mode": mode, "toc_columns": toc_columns,
                "title": f"E2E·{label}", "author": "e2e_tex_reflow"}
     if cover is not None:
         payload["cover_path"] = _upload(base, cover)["path"]
@@ -86,6 +89,10 @@ def _run_stage(base: str, pdf: Path, tier: str, label: str, mode: str,
     res = fin.get("result") or {}
     print("  result:", json.dumps(res, ensure_ascii=False))
     print("  job_dir:", fin["job_dir"])
+    if res.get("toc_columns") != toc_columns:
+        print(f"[失败] result.toc_columns 应为 {toc_columns}，"
+              f"实际 {res.get('toc_columns')}")
+        return 1
 
     pdf_resp = _download(base, task["id"], "pdf")
     if pdf_resp.status_code != 200 or pdf_resp.content[:5] != b"%PDF-":
@@ -103,6 +110,12 @@ def _run_stage(base: str, pdf: Path, tier: str, label: str, mode: str,
         if cover is not None and ("titlepage" not in tex_text
                                   or "includegraphics" not in tex_text):
             print("[失败] 封面块缺失")
+            return 1
+        if toc_columns == 2 and "\\begin{multicols}{2}" not in tex_text:
+            print("[失败] 双栏 book.tex 缺多栏目录块（\\begin{multicols}{2}）")
+            return 1
+        if toc_columns == 1 and "multicols" in tex_text:
+            print("[失败] 单栏 book.tex 不应含 multicols")
             return 1
     zip_resp = _download(base, task["id"], "zip")
     if mode == "perpage":
@@ -129,6 +142,8 @@ def main() -> int:
                     help="跑哪些阶段（默认 both：整体带封面 + 逐页无封面）")
     ap.add_argument("--base-url", default="http://127.0.0.1:8801")
     ap.add_argument("--tier", default="standard", help="解析档位")
+    ap.add_argument("--toc-columns", type=int, choices=(1, 2), default=1,
+                    help="目录栏数（默认 1=单栏、2=双栏；整体/逐页阶段都生效）")
     ap.add_argument("--timeout", type=float, default=1500.0,
                     help="单阶段等待上限（秒）")
     args = ap.parse_args()
@@ -155,10 +170,10 @@ def main() -> int:
     try:
         if args.mode in ("book", "both"):
             rc |= _run_stage(args.base_url, pdf, args.tier, "整体重排", "book",
-                             cover, args.timeout)
+                             cover, args.timeout, args.toc_columns)
         if args.mode in ("perpage", "both"):
             rc |= _run_stage(args.base_url, pdf, args.tier, "逐页重排", "perpage",
-                             None, args.timeout)
+                             None, args.timeout, args.toc_columns)
     except (TimeoutError, requests.RequestException) as exc:
         print(f"[失败] {exc}")
         return 1

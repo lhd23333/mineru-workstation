@@ -34,6 +34,7 @@ class CreateTaskPayload(BaseModel):
     pages: str | None = None
     kind: str | None = None        # parse（默认，Markdown 解析）| tex（电子书 TeX 重排）
     tex_mode: str | None = None    # tex 任务：book（整体重排，默认）| perpage（逐页重排）
+    toc_columns: int | None = None  # tex 任务：目录栏数 1=单栏（默认）/ 2=双栏
     title: str | None = None       # tex 任务：书名（可选，默认取文件名）
     author: str | None = None      # tex 任务：作者（可选）
     cover_path: str | None = None  # tex 任务：封面图（须为上传目录内的图片，可选）
@@ -58,6 +59,10 @@ def _validate_tex_params(payload: CreateTaskPayload, input_path: Path) -> dict:
     if tex_mode not in config.TEX_MODES:
         raise HTTPException(
             400, f"未知重排模式：{tex_mode}（可选 {', '.join(config.TEX_MODES)}）")
+    toc_columns = 1 if payload.toc_columns is None else int(payload.toc_columns)
+    if toc_columns not in config.TOC_COLUMNS:
+        cols = ", ".join(map(str, config.TOC_COLUMNS))
+        raise HTTPException(400, f"未知目录栏数：{toc_columns}（可选 {cols}）")
     title = (payload.title or "").strip()
     author = (payload.author or "").strip()
     if len(title) > 120 or len(author) > 120:
@@ -77,8 +82,8 @@ def _validate_tex_params(payload: CreateTaskPayload, input_path: Path) -> dict:
                 400, f"封面图格式不支持 {cover.suffix or '(无扩展名)'}"
                      f"（可选：{exts}）")
         cover_path = str(cover)
-    return {"mode": tex_mode, "title": title, "author": author,
-            "cover_path": cover_path}
+    return {"mode": tex_mode, "toc_columns": toc_columns, "title": title,
+            "author": author, "cover_path": cover_path}
 
 
 # ---------- 基础 ----------

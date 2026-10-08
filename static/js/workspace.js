@@ -14,6 +14,7 @@
   const outputSelect = document.getElementById('output-select');
   const texOptions = document.getElementById('tex-options');
   const texModeSelect = document.getElementById('tex-mode-select');
+  const tocColumnsSelect = document.getElementById('toc-columns-select');
   const texTitleInput = document.getElementById('tex-title-input');
   const texAuthorInput = document.getElementById('tex-author-input');
   const coverInput = document.getElementById('cover-input');
@@ -131,7 +132,7 @@
     renderPending();
   });
 
-  /* 输出类型：TeX 重排时展开选项行（重排模式 / 书名 / 作者 / 封面图） */
+  /* 输出类型：TeX 重排时展开选项行（重排模式 / 目录栏数 / 书名 / 作者 / 封面图） */
   outputSelect.addEventListener('change', function () {
     texOptions.classList.toggle('hidden', !isTexOutput());
     updateHint();
@@ -178,6 +179,7 @@
     if (tex) {
       base.kind = 'tex';
       base.tex_mode = texModeSelect.value;
+      base.toc_columns = parseInt(tocColumnsSelect.value, 10) || 1;
       base.title = texTitleInput.value.trim();
       base.author = texAuthorInput.value.trim();
       if (cover) base.cover_path = cover.path;
