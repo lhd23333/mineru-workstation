@@ -1,0 +1,170 @@
+"""端到端冒烟（TeX 重排）：上传 PDF → 提交 tex 任务 → 轮询 → 校验产物与下载路由。
+
+用法：.venv\\Scripts\\python.exe tools\\e2e_tex_reflow.py <pdf路径> [--cover 封面图] [--mode book|perpage|both]
+
+前置：工作站服务已在本机 8801 运行（python -m app.main），且 MinerU 服务、
+xelatex、「影印书处理」工具链可用（TeX 重排依赖，见 README 环境变量表）。
+
+校验内容：任务终态 done（error 空）、result 字段齐全、下载 artifact=pdf/tex/zip
+的状态码与内容（PDF 头 %PDF-、book.tex 含 \\title〔带封面时含 titlepage〕、
+zip 成员含 main.tex/_preamble.tex；book 模式请求 zip 应被拒绝 400）。
+"""
+from __future__ import annotations
+
+import argparse
+import io
+import json
+import sys
+import time
+import zipfile
+from pathlib import Path
+
+import requests
+
+_SESSION = requests.Session()
+_SESSION.trust_env = False  # 本地回环不能走系统代理（Clash 等会失败得莫名其妙）
+
+
+def _upload(base: str, path: Path) -> dict:
+    with path.open("rb") as fh:
+        resp = _SESSION.post(f"{base}/api/upload",
+                             files={"file": (path.name, fh)}, timeout=300)
+    resp.raise_for_status()
+    return resp.json()
+
+
+def _wait(base: str, task_id: str, timeout: float) -> dict:
+    """轮询到终态；进度变化时打印一行。"""
+    t0 = time.time()
+    last = ""
+    while time.time() - t0 < timeout:
+        data = _SESSION.get(f"{base}/api/tasks/status",
+                            params={"all": 1}, timeout=30).json()
+        pool = data["active"] + data["done"] + data["stopped"]
+        task = next((t for t in pool if t["id"] == task_id), None)
+        if task is None:
+            time.sleep(2)
+            continue
+        cur = f'{task["status"]} {task["progress"]}% {task["stage"]}'
+        if cur != last:
+            print(f"  [{int(time.time() - t0):4d}s] {cur}", flush=True)
+            last = cur
+        if task["status"] in ("done", "failed", "cancelled", "interrupted"):
+            return task
+        time.sleep(3)
+    raise TimeoutError(f"等待任务超时（{int(timeout)}s）")
+
+
+def _download(base: str, task_id: str, artifact: str) -> requests.Response:
+    resp = _SESSION.get(f"{base}/api/tasks/{task_id}/download",
+                        params={"artifact": artifact}, timeout=300)
+    print(f"  下载 {artifact:4s}: HTTP {resp.status_code} "
+          f"{resp.headers.get('content-type', '')} {len(resp.content)}B")
+    return resp
+
+
+def _run_stage(base: str, pdf: Path, tier: str, label: str, mode: str,
+               cover: Path | None, timeout: float) -> int:
+    print(f"== {label}（mode={mode}，cover={bool(cover)}）==")
+    up = _upload(base, pdf)
+    payload = {"input_path": up["path"], "tier": tier, "pages": "all",
+               "kind": "tex", "tex_mode": mode,
+               "title": f"E2E·{label}", "author": "e2e_tex_reflow"}
+    if cover is not None:
+        payload["cover_path"] = _upload(base, cover)["path"]
+    resp = _SESSION.post(f"{base}/api/tasks", json=payload, timeout=60)
+    if resp.status_code != 200:
+        print(f"[失败] 建任务 HTTP {resp.status_code}: {resp.text[:300]}")
+        return 1
+    task = resp.json()["task"]
+    print(f"  任务 {task['id']}  params={json.dumps(task['params'], ensure_ascii=False)}")
+
+    fin = _wait(base, task["id"], timeout)
+    if fin["status"] != "done":
+        print(f"[失败] 终态 {fin['status']}：{(fin.get('error') or '')[:400]}")
+        return 1
+    res = fin.get("result") or {}
+    print("  result:", json.dumps(res, ensure_ascii=False))
+    print("  job_dir:", fin["job_dir"])
+
+    pdf_resp = _download(base, task["id"], "pdf")
+    if pdf_resp.status_code != 200 or pdf_resp.content[:5] != b"%PDF-":
+        print("[失败] PDF 下载异常")
+        return 1
+    tex_resp = _download(base, task["id"], "tex")
+    if tex_resp.status_code != 200:
+        print("[失败] tex 下载异常")
+        return 1
+    if mode == "book":
+        tex_text = tex_resp.content.decode("utf-8", "replace")
+        if "\\title" not in tex_text:
+            print("[失败] book.tex 缺 \\title")
+            return 1
+        if cover is not None and ("titlepage" not in tex_text
+                                  or "includegraphics" not in tex_text):
+            print("[失败] 封面块缺失")
+            return 1
+    zip_resp = _download(base, task["id"], "zip")
+    if mode == "perpage":
+        if zip_resp.status_code != 200:
+            print("[失败] 片段包下载异常")
+            return 1
+        names = zipfile.ZipFile(io.BytesIO(zip_resp.content)).namelist()
+        print(f"    片段包成员 {len(names)} 个：{names[:6]}")
+        if "main.tex" not in names or "_preamble.tex" not in names:
+            print("[失败] 片段包内容缺失")
+            return 1
+    elif zip_resp.status_code != 400:
+        print("[失败] book 模式请求片段包应被拒绝（400）")
+        return 1
+    print(f"[通过] {label}")
+    return 0
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="TeX 重排端到端冒烟（8801 服务模式）")
+    ap.add_argument("pdf", nargs="?", help="测试用 PDF 路径")
+    ap.add_argument("--cover", help="封面图（png/jpg/pdf）；仅整体重排阶段使用")
+    ap.add_argument("--mode", choices=["book", "perpage", "both"], default="both",
+                    help="跑哪些阶段（默认 both：整体带封面 + 逐页无封面）")
+    ap.add_argument("--base-url", default="http://127.0.0.1:8801")
+    ap.add_argument("--tier", default="standard", help="解析档位")
+    ap.add_argument("--timeout", type=float, default=1500.0,
+                    help="单阶段等待上限（秒）")
+    args = ap.parse_args()
+    if not args.pdf:
+        print(__doc__)
+        return 2
+    pdf = Path(args.pdf)
+    if not pdf.is_file():
+        print(f"文件不存在: {pdf}")
+        return 2
+    cover = Path(args.cover) if args.cover else None
+    if cover is not None and not cover.is_file():
+        print(f"封面图不存在: {cover}")
+        return 2
+
+    try:
+        ping = _SESSION.get(f"{args.base_url}/api/ping", timeout=10).json()
+    except requests.RequestException as exc:
+        print(f"工作站服务不可达（{args.base_url}）：{exc}")
+        return 2
+    print(f"服务 {ping.get('app')} @ {ping.get('port')}")
+
+    rc = 0
+    try:
+        if args.mode in ("book", "both"):
+            rc |= _run_stage(args.base_url, pdf, args.tier, "整体重排", "book",
+                             cover, args.timeout)
+        if args.mode in ("perpage", "both"):
+            rc |= _run_stage(args.base_url, pdf, args.tier, "逐页重排", "perpage",
+                             None, args.timeout)
+    except (TimeoutError, requests.RequestException) as exc:
+        print(f"[失败] {exc}")
+        return 1
+    print("E2E 全部通过" if rc == 0 else "E2E 存在失败项")
+    return rc
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
