@@ -1,4 +1,4 @@
-"""后台任务执行器：单 worker 线程串行执行解析任务。
+"""后台任务执行器：单 worker 线程串行执行解析 / TeX 重排任务。
 
 - 单线程串行：8GB 显存 + MinerU 单租户，一次只跑一个解析
 - 取消：内存旗标；queued 任务被取到时直接置取消，running 任务由引擎在
@@ -13,7 +13,7 @@ import queue
 import threading
 
 from . import store
-from .engines import mineru_local
+from .engines import mineru_local, tex_reflow
 from .models import (
     ACTIVE_STATUSES,
     STATUS_CANCELLED,
@@ -87,19 +87,33 @@ def _execute(task_id: str) -> None:
         def cancel_check() -> bool:
             return is_cancelled(task_id)
 
-        client = mineru_local.MineruLocalClient(tier=task.params.get("tier"))
-        result = client.parse_to_dir(
-            task.input_path,
-            task.job_dir,
-            page_range=task.params.get("pages", "all"),
-            progress_cb=progress_cb,
-            cancel_check=cancel_check,
-        )
+        if task.kind == "tex":
+            result = tex_reflow.reflow_to_dir(
+                task.input_path,
+                task.job_dir,
+                tier=task.params.get("tier"),
+                pages=task.params.get("pages", "all"),
+                mode=task.params.get("mode", "book"),
+                title=task.params.get("title"),
+                author=task.params.get("author"),
+                cover_path=task.params.get("cover_path"),
+                progress_cb=progress_cb,
+                cancel_check=cancel_check,
+            )
+        else:
+            client = mineru_local.MineruLocalClient(tier=task.params.get("tier"))
+            result = client.parse_to_dir(
+                task.input_path,
+                task.job_dir,
+                page_range=task.params.get("pages", "all"),
+                progress_cb=progress_cb,
+                cancel_check=cancel_check,
+            )
         store.update_task(task_id, status=STATUS_DONE, progress=100,
                           stage="完成", result=result,
                           finished_at=store.now_iso())
         logger.info("任务完成: %s (%s)", task_id, task.input_name)
-    except mineru_local.MineruCancelled:
+    except (mineru_local.MineruCancelled, tex_reflow.TexReflowCancelled):
         # 服务端任务可能仍在解析——保留缓存，重试会直接命中
         store.update_task(
             task_id, status=STATUS_CANCELLED,

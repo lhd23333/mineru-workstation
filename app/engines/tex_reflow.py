@@ -1,0 +1,247 @@
+"""电子书 TeX 重排引擎：MinerU 解析 → 裁图 → 生成 LaTeX → xelatex 编译。
+
+subprocess 调用「影印书处理」仓库的工具链（不复制代码；位置见 config.scan2tex_dir）：
+
+    1. MinerU 解析（复用 MineruLocalClient）                    进度 2..55
+       → job_dir/result.json + images/（doclib 原位图，辅产物）
+    2. json_to_readable.py --crop-images（按 bbox 从原 PDF 裁图） 55..58
+       → images/ 下「图X.Y.png」（json_to_tex 引用的命名）
+    3. json_to_tex.py（生成整书 tex；整体 / 逐页两种模式）        58..62
+    4. xelatex ×2（编译 PDF）                                   62..88
+
+产物：整体模式 book.tex + book.pdf；逐页模式 perpage/（pNNNN.tex 片段 + _preamble.tex
++ main.tex）+ perpage/main.pdf。reflow.json 记录产物清单与统计（作为任务 result）。
+
+取消：解析阶段由 MineruLocalClient 的轮询点检查；各步骤之间有显式检查点
+（子命令本身较短，不打断运行中的子进程）。
+"""
+from __future__ import annotations
+
+import json
+import logging
+import os
+import re
+import subprocess
+import time
+from pathlib import Path
+
+from .. import config
+from ..models import PROGRESS_CAP
+from . import mineru_local
+
+logger = logging.getLogger(__name__)
+
+# 进度分段（顶层上限 PROGRESS_CAP=88，done 由执行器置 100）
+_P_PARSE_LO, _P_PARSE_HI = 2, 55
+_P_IMAGES = 58
+_P_TEX = 62
+_P_COMPILE1 = 68
+_P_COMPILE2 = 78
+
+# 子命令超时（秒）：裁图对整书（数百页）较慢，放宽；tex 生成与编译远超实际耗时即可
+_TIMEOUT_CROP = 1800.0
+_TIMEOUT_TEX = 1200.0
+_TIMEOUT_XELATEX = 1800.0
+
+
+class TexReflowError(RuntimeError):
+    """TeX 重排失败。消息面向用户，可直接进任务错误栏。"""
+
+
+class TexReflowCancelled(RuntimeError):
+    """用户取消了 TeX 重排任务。"""
+
+
+def reflow_to_dir(
+    input_path,
+    job_dir,
+    *,
+    tier: str | None = None,
+    pages: str = "all",
+    mode: str = "book",
+    title: str | None = None,
+    author: str | None = None,
+    cover_path: str | None = None,
+    progress_cb=None,
+    cancel_check=None,
+) -> dict:
+    """全流程重排：返回产物清单 dict（同时写入 job_dir/reflow.json）。
+
+    progress_cb(percent, stage) 报告进度（0..PROGRESS_CAP）；
+    cancel_check() 返回 True 时抛 TexReflowCancelled。
+    """
+    input_path = Path(input_path).resolve()
+    job_dir = Path(job_dir).resolve()
+    job_dir.mkdir(parents=True, exist_ok=True)
+    started = time.time()
+
+    if not input_path.is_file():
+        raise TexReflowError(f"文件不存在：{input_path}")
+    if input_path.suffix.lower() != ".pdf":
+        raise TexReflowError("电子书 TeX 重排仅支持 PDF 文件")
+    mode = (mode or "book").strip().lower()
+    if mode not in config.TEX_MODES:
+        raise TexReflowError(f"未知重排模式：{mode}")
+
+    scan_root = config.scan2tex_dir()
+    py = config.scan2tex_python()
+    if scan_root is None or py is None:
+        raise TexReflowError(
+            "未找到「影印书处理」工具链（需仓库内的 工具/json_to_tex.py 与 .venv）。"
+            "请检查路径，或用环境变量 WORKSTATION_SCAN2TEX_DIR 指定仓库根目录")
+    xelatex = config.xelatex_exe()
+    if xelatex is None:
+        raise TexReflowError(
+            "未找到 xelatex（需要 MiKTeX / TeX Live）。"
+            "请安装并加入 PATH，或用环境变量 WORKSTATION_XELATEX 指定")
+
+    # 1) MinerU 解析：引擎内部 0..88 线性映射到 2..55
+    def parse_cb(percent: int, stage: str) -> None:
+        _report(progress_cb, _lerp(percent, _P_PARSE_LO, _P_PARSE_HI), stage)
+
+    client = mineru_local.MineruLocalClient(tier=tier)
+    meta = client.parse_to_dir(
+        input_path, job_dir, page_range=pages or "all",
+        progress_cb=parse_cb, cancel_check=cancel_check)
+    _check_cancel(cancel_check)
+    result_json = _find_result_json(job_dir, meta)
+
+    # 2) 从原 PDF 裁剪插图（产出 images/图X.Y.png，供 json_to_tex 引用）
+    _report(progress_cb, _P_IMAGES, "裁剪插图（页数多时较慢，请耐心）")
+    rc, out = _run(
+        [py, str(scan_root / "工具" / "json_to_readable.py"), str(result_json),
+         "--pdf", str(input_path), "--crop-images"],
+        cwd=job_dir, timeout=_TIMEOUT_CROP)
+    if rc != 0:
+        raise TexReflowError(f"插图导出失败（退出码 {rc}）：{_tail(out)}")
+    images_exported = _grep_int(out, r"图片导出\s*(\d+)\s*张")
+    _check_cancel(cancel_check)
+
+    # 3) 生成 LaTeX 源码
+    _report(progress_cb, _P_TEX, "生成 LaTeX 源码")
+    title_s = (title or "").strip() or input_path.stem
+    args = [py, str(scan_root / "工具" / "json_to_tex.py"), str(result_json),
+            "--title", title_s]
+    if (author or "").strip():
+        args += ["--author", author.strip()]
+    if cover_path:
+        args += ["--cover-image", str(cover_path)]
+    if mode == "book":
+        args += ["-o", str(job_dir / "book.tex")]
+        compile_dir, compile_target = job_dir, "book.tex"
+    else:
+        args += ["--per-page-dir", str(job_dir / "perpage")]
+        compile_dir, compile_target = job_dir / "perpage", "main.tex"
+    rc, out = _run(args, cwd=job_dir, timeout=_TIMEOUT_TEX)
+    if rc != 0:
+        raise TexReflowError(f"生成 LaTeX 源码失败（退出码 {rc}）：{_tail(out)}")
+    _check_cancel(cancel_check)
+
+    # 4) xelatex ×2（第二次产出最终页码与目录）
+    _report(progress_cb, _P_COMPILE1, "编译 PDF（1/2）")
+    rc1, _ = _run([xelatex, "-interaction=nonstopmode", compile_target],
+                  cwd=compile_dir, timeout=_TIMEOUT_XELATEX)
+    if rc1 != 0:
+        logger.warning("xelatex 第一次编译非零退出（%s），以第二次结果为准", rc1)
+    _report(progress_cb, _P_COMPILE2, "编译 PDF（2/2）")
+    rc, out = _run([xelatex, "-interaction=nonstopmode", compile_target],
+                   cwd=compile_dir, timeout=_TIMEOUT_XELATEX)
+    errors = re.findall(r"(?m)^! .*$", out)
+    if errors or rc != 0:
+        first = errors[0] if errors else _tail(out)
+        raise TexReflowError(f"xelatex 编译报错（{len(errors)} 处）：{first}")
+    pages_n = _grep_int(out, r"Output written on .*?\((\d+)\s+pages?")
+    if not pages_n:
+        raise TexReflowError(f"编译未产出 PDF（未见 Output written 行）：{_tail(out)}")
+    missing = out.count("Missing character")
+
+    # 5) 汇总（reflow.json 与任务 result 同一份）
+    summary = {
+        "mode": mode,
+        "title": title_s,
+        "author": (author or "").strip() or None,
+        "has_cover": bool(cover_path),
+        "pdf": "book.pdf" if mode == "book" else "perpage/main.pdf",
+        "tex": "book.tex" if mode == "book" else "perpage/main.tex",
+        "pages": pages_n,
+        "missing_chars": missing,
+        "images_exported": images_exported,
+        "parse": {key: meta.get(key) for key in
+                  ("sha256", "tier", "image_count", "elapsed_s")},
+        "elapsed_s": round(time.time() - started, 1),
+    }
+    if mode == "perpage":
+        summary["perpage_count"] = len(list((job_dir / "perpage").glob("p[0-9]*.tex")))
+    (job_dir / "reflow.json").write_text(
+        json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+    _report(progress_cb, PROGRESS_CAP,
+            f"完成（{pages_n} 页，{summary['elapsed_s']}s）")
+    return summary
+
+
+# ---------- 内部辅助 ----------
+
+def _report(progress_cb, percent: int, stage: str) -> None:
+    if progress_cb is not None:
+        progress_cb(max(0, min(100, int(percent))), stage)
+
+
+def _check_cancel(cancel_check) -> None:
+    if cancel_check is not None and cancel_check():
+        raise TexReflowCancelled("任务已取消")
+
+
+def _lerp(percent: int, lo: int, hi: int) -> int:
+    """把解析引擎的 0..PROGRESS_CAP 进度线性映射到 [lo, hi]。"""
+    ratio = max(0, min(PROGRESS_CAP, int(percent))) / PROGRESS_CAP
+    return lo + int((hi - lo) * ratio)
+
+
+def _grep_int(text: str, pattern: str) -> int | None:
+    match = re.search(pattern, text)
+    return int(match.group(1)) if match else None
+
+
+def _tail(text: str, chars: int = 300) -> str:
+    """压缩空白、截尾——做错误摘要用。"""
+    squeezed = " ".join((text or "").split())
+    return squeezed[-chars:]
+
+
+def _run(args: list[str], cwd: Path, timeout: float) -> tuple[int, str]:
+    """跑子命令，合并 stdout/stderr 返回 (退出码, 输出)。启动/超时失败抛 TexReflowError。"""
+    env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
+    kwargs: dict = {}
+    if os.name == "nt":
+        kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+    try:
+        proc = subprocess.run(
+            args, cwd=str(cwd), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, encoding="utf-8", errors="replace", env=env,
+            timeout=timeout, **kwargs)
+    except subprocess.TimeoutExpired:
+        raise TexReflowError(
+            f"子命令超时（{int(timeout)}s）：{Path(args[0]).name}") from None
+    except OSError as exc:
+        raise TexReflowError(
+            f"子命令无法启动：{Path(args[0]).name}（{exc}）") from exc
+    return proc.returncode, proc.stdout or ""
+
+
+def _find_result_json(job_dir: Path, meta: dict) -> Path:
+    """定位 MinerU 结构化 JSON：优先 result.json，单分片兼容，多分片明确报错。"""
+    primary = job_dir / "result.json"
+    if primary.is_file():
+        return primary
+    files = [job_dir / name for name in (meta.get("json_files") or [])
+             if (job_dir / name).is_file()]
+    if len(files) == 1:
+        return files[0]
+    if not files:
+        raise TexReflowError(
+            "未取得 MinerU 结构化 JSON（doclib 缓存中没有该文档的结构化数据），"
+            "无法进入 TeX 重排。请更换解析档位后重试")
+    raise TexReflowError(
+        f"检测到 {len(files)} 个页段 JSON（该文档曾被分批解析）："
+        "TeX 重排暂不支持分片合并。请对这个 PDF 整书重新解析（需先清 doclib "
+        "缓存）后重试")

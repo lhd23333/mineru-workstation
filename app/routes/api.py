@@ -11,6 +11,7 @@ import subprocess
 import sys
 import time
 import uuid
+import zipfile
 from pathlib import Path
 
 from fastapi import APIRouter, File, HTTPException, UploadFile
@@ -31,6 +32,11 @@ class CreateTaskPayload(BaseModel):
     input_path: str
     tier: str | None = None
     pages: str | None = None
+    kind: str | None = None        # parse（默认，Markdown 解析）| tex（电子书 TeX 重排）
+    tex_mode: str | None = None    # tex 任务：book（整体重排，默认）| perpage（逐页重排）
+    title: str | None = None       # tex 任务：书名（可选，默认取文件名）
+    author: str | None = None      # tex 任务：作者（可选）
+    cover_path: str | None = None  # tex 任务：封面图（须为上传目录内的图片，可选）
 
 
 class ServerActionPayload(BaseModel):
@@ -42,6 +48,37 @@ def _get_or_404(task_id: str):
     if task is None:
         raise HTTPException(404, "任务不存在")
     return task
+
+
+def _validate_tex_params(payload: CreateTaskPayload, input_path: Path) -> dict:
+    """校验 tex 任务参数并归一化。返回写入 params 的 dict。"""
+    if input_path.suffix.lower() != ".pdf":
+        raise HTTPException(400, "电子书 TeX 重排仅支持 PDF 文件")
+    tex_mode = (payload.tex_mode or "book").strip().lower()
+    if tex_mode not in config.TEX_MODES:
+        raise HTTPException(
+            400, f"未知重排模式：{tex_mode}（可选 {', '.join(config.TEX_MODES)}）")
+    title = (payload.title or "").strip()
+    author = (payload.author or "").strip()
+    if len(title) > 120 or len(author) > 120:
+        raise HTTPException(400, "书名 / 作者过长（各限 120 字以内）")
+    cover_path = (payload.cover_path or "").strip()
+    if cover_path:
+        cover = Path(cover_path).resolve()
+        try:
+            cover.relative_to(config.INBOX_DIR.resolve())
+        except ValueError:
+            raise HTTPException(400, "封面图必须来自工作区上传目录（请通过界面选择）")
+        if not cover.is_file():
+            raise HTTPException(400, f"封面图不存在：{cover.name}")
+        if cover.suffix.lower() not in config.COVER_EXTENSIONS:
+            exts = ", ".join(sorted(config.COVER_EXTENSIONS))
+            raise HTTPException(
+                400, f"封面图格式不支持 {cover.suffix or '(无扩展名)'}"
+                     f"（可选：{exts}）")
+        cover_path = str(cover)
+    return {"mode": tex_mode, "title": title, "author": author,
+            "cover_path": cover_path}
 
 
 # ---------- 基础 ----------
@@ -103,14 +140,22 @@ def create_task(payload: CreateTaskPayload):
     if pages != "all" and not _PAGES_RE.fullmatch(pages):
         raise HTTPException(400, f"页码范围格式不正确：{pages}（示例：1-5,8，或 all）")
 
+    kind = (payload.kind or "parse").strip().lower()
+    if kind not in ("parse", "tex"):
+        raise HTTPException(400, f"未知任务类型：{kind}")
+    params: dict = {"tier": tier, "pages": pages}
+    if kind == "tex":
+        params.update(_validate_tex_params(payload, input_path))
+
     task_id = uuid.uuid4().hex
     job_dir = config.JOBS_DIR / task_id
     task = store.create_task(
         task_id=task_id,
+        kind=kind,
         input_path=str(input_path),
         input_name=input_path.name,
         job_dir=str(job_dir),
-        params={"tier": tier, "pages": pages},
+        params=params,
     )
     queue_runner.submit(task.id)
     return {"ok": True, "task": task.to_dict()}
@@ -208,13 +253,55 @@ def job_file(task_id: str, rel_path: str):
 
 
 @router.get("/tasks/{task_id}/download")
-def download_task(task_id: str):
+def download_task(task_id: str, artifact: str = ""):
     task = _get_or_404(task_id)
+    if task.kind == "tex":
+        return _download_tex_artifact(task, artifact or "pdf")
     md_path = Path(task.job_dir) / "result.md"
     if not md_path.is_file():
         raise HTTPException(404, "产物文件缺失")
     name = (task.result or {}).get("md_name") or md_path.name
     return FileResponse(md_path, filename=name, media_type="text/markdown")
+
+
+def _safe_stem(text: str) -> str:
+    """书名 → 可做下载文件名的安全词干（去路径分隔符与 Windows 非法字符）。"""
+    cleaned = re.sub(r'[\\/:*?"<>|\s]+', "_", text or "").strip("._")
+    return cleaned or "book"
+
+
+def _download_tex_artifact(task, artifact: str):
+    """TeX 重排产物下载：pdf（成书）/ tex（源码）/ zip（逐页片段包）。"""
+    job_dir = Path(task.job_dir)
+    res = task.result or {}
+    mode = res.get("mode") or task.params.get("mode") or "book"
+    base = _safe_stem(res.get("title") or Path(task.input_name).stem)
+    if artifact == "pdf":
+        target = job_dir / ("book.pdf" if mode == "book" else "perpage/main.pdf")
+        if not target.is_file():
+            raise HTTPException(404, "PDF 产物缺失")
+        return FileResponse(target, filename=f"{base}.pdf",
+                            media_type="application/pdf")
+    if artifact == "tex":
+        target = job_dir / ("book.tex" if mode == "book" else "perpage/main.tex")
+        if not target.is_file():
+            raise HTTPException(404, "TeX 源码缺失")
+        suffix = "book" if mode == "book" else "main"
+        return FileResponse(target, filename=f"{base}-{suffix}.tex",
+                            media_type="text/plain")
+    if artifact == "zip":
+        if mode != "perpage":
+            raise HTTPException(400, "片段压缩包仅适用于逐页重排结果")
+        files = sorted((job_dir / "perpage").glob("*.tex"))
+        if not files:
+            raise HTTPException(404, "逐页片段文件缺失")
+        zip_path = job_dir / "perpage_src.zip"
+        with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
+            for frag in files:
+                zf.write(frag, frag.name)
+        return FileResponse(zip_path, filename=f"{base}-perpage-src.zip",
+                            media_type="application/zip")
+    raise HTTPException(400, f"未知产物类型：{artifact}（可选 pdf / tex / zip）")
 
 
 # ---------- MinerU 服务 ----------

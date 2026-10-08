@@ -14,7 +14,32 @@
   <span class="options-label">页码范围</span>
   <input type="text" id="pages-input" class="input" value="all" placeholder="1-5,8"
          title="all = 全部页面；也可写 1-5,8 指定范围">
+  <span class="options-label">输出</span>
+  <select id="output-select" class="input"
+          title="Markdown 解析：导出图文 Markdown；电子书 TeX 重排：LaTeX 排版并编译成书">
+    <option value="parse" selected>Markdown 解析</option>
+    <option value="tex">电子书 TeX 重排</option>
+  </select>
   <span class="options-hint" id="submit-hint">先添加文件</span>
+</div>
+
+<div class="options-bar hidden" id="tex-options">
+  <span class="options-label">重排模式</span>
+  <select id="tex-mode-select" class="input"
+          title="整体重排：单本成书 PDF；逐页重排：每页 LaTeX 片段 + 组装 PDF">
+    <option value="book" selected>整体重排</option>
+    <option value="perpage">逐页重排</option>
+  </select>
+  <span class="options-label">书名</span>
+  <input type="text" id="tex-title-input" class="input input-wide"
+         placeholder="默认取文件名" maxlength="120">
+  <span class="options-label">作者</span>
+  <input type="text" id="tex-author-input" class="input" placeholder="可选" maxlength="120">
+  <span class="options-label">封面</span>
+  <input type="file" id="cover-input" accept=".png,.jpg,.jpeg,.pdf" hidden>
+  <button type="button" class="link-btn" id="btn-cover">选择封面图…</button>
+  <button type="button" class="link-btn hidden" id="btn-cover-clear">清除</button>
+  <span class="options-hint" id="cover-hint">未选择封面（书名 / 作者将排为文字封面）</span>
 </div>
 
 <main class="content">

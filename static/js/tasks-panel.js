@@ -15,9 +15,20 @@
     const result = task.result || {};
     const params = task.params || {};
     return [
-      group, task.status, task.progress, task.stage || '', task.error || '',
-      result.elapsed_s, result.image_count, params.tier || result.tier || '',
+      group, task.kind || '', task.status, task.progress,
+      task.stage || '', task.error || '',
+      result.elapsed_s, result.image_count, result.pages,
+      params.mode || '', params.tier || result.tier || '',
     ].join('|');
+  }
+
+  /* 档位列：解析任务显示档位；TeX 重排任务显示模式（整体 / 逐页） */
+  function kindLabel(task) {
+    const params = task.params || {};
+    if (task.kind === 'tex') {
+      return params.mode === 'perpage' ? 'TeX·逐页' : 'TeX·整体';
+    }
+    return params.tier || (task.result || {}).tier || '—';
   }
 
   function shortError(text) {
@@ -52,8 +63,7 @@
     tr.dataset.sig = rowSignature(task, group);
 
     tr.appendChild(td('cell-name', task.input_name, task.input_name));
-    const tier = (task.params || {}).tier || (task.result || {}).tier || '—';
-    tr.appendChild(td('cell-mono', tier));
+    tr.appendChild(td('cell-mono', kindLabel(task)));
 
     const act = document.createElement('td');
     act.className = 'cell-act';
@@ -86,22 +96,42 @@
       act.appendChild(cancel);
     } else if (group === 'done') {
       const r = task.result || {};
+      const isTex = task.kind === 'tex';
+      const perpage = isTex &&
+        (r.mode === 'perpage' || (task.params || {}).mode === 'perpage');
       tr.appendChild(td('cell-mono', r.elapsed_s != null ? r.elapsed_s + ' s' : '—'));
-      tr.appendChild(td('cell-mono', (r.image_count || 0) + ' 张'));
+      tr.appendChild(td('cell-mono', isTex
+        ? (r.pages != null ? r.pages + ' 页' : '—')
+        : ((r.image_count || 0) + ' 张')));
 
-      const preview = WS.iconButton('i-eye', '预览 Markdown');
+      const preview = WS.iconButton('i-eye', isTex ? '预览 PDF（新窗口）' : '预览 Markdown');
       preview.addEventListener('click', function () {
-        if (window.WSPreview) window.WSPreview.open(task.id, task.input_name);
+        if (isTex && r.pdf) {
+          window.open('/api/tasks/' + task.id + '/file/' + r.pdf, '_blank');
+        } else if (window.WSPreview) {
+          window.WSPreview.open(task.id, task.input_name);
+        }
       });
-      const download = WS.iconButton('i-download', '下载 Markdown');
+      const download = WS.iconButton('i-download', isTex ? '下载 PDF' : '下载 Markdown');
       download.addEventListener('click', function () {
-        window.location.href = '/api/tasks/' + task.id + '/download';
+        window.location.href = '/api/tasks/' + task.id + '/download'
+          + (isTex ? '?artifact=pdf' : '');
       });
       const folder = WS.iconButton('i-folder', '打开产物文件夹');
       folder.addEventListener('click', function () { revealTask(task); });
       const del = WS.iconButton('i-trash', '删除任务记录', 'danger');
       del.addEventListener('click', function () { removeTask(task); });
-      act.append(preview, download, folder, del);
+      act.append(preview, download);
+      if (isTex) {
+        const extra = WS.iconButton('i-file',
+          perpage ? '下载逐页片段包（zip）' : '下载 TeX 源码');
+        extra.addEventListener('click', function () {
+          window.location.href = '/api/tasks/' + task.id + '/download?artifact='
+            + (perpage ? 'zip' : 'tex');
+        });
+        act.appendChild(extra);
+      }
+      act.append(folder, del);
     } else {
       const reason = task.error ? shortError(task.error)
         : (task.status === 'cancelled' ? '已终止（服务端可能仍在解析，重试可命中缓存）'

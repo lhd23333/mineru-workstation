@@ -11,9 +11,20 @@
   const btnClear = document.getElementById('btn-clear-pending');
   const submitHint = document.getElementById('submit-hint');
   const dropOverlay = document.getElementById('drop-overlay');
+  const outputSelect = document.getElementById('output-select');
+  const texOptions = document.getElementById('tex-options');
+  const texModeSelect = document.getElementById('tex-mode-select');
+  const texTitleInput = document.getElementById('tex-title-input');
+  const texAuthorInput = document.getElementById('tex-author-input');
+  const coverInput = document.getElementById('cover-input');
+  const btnCover = document.getElementById('btn-cover');
+  const btnCoverClear = document.getElementById('btn-cover-clear');
+  const coverHint = document.getElementById('cover-hint');
+  const btnSubmitText = document.getElementById('btn-submit-text');
   if (!pendingBody) return;
 
   const pending = [];  // {path, name, size} —— 已上传、待在 inbox 里等待提交
+  let cover = null;    // {path, name} —— 已上传到 inbox 的封面图（TeX 重排用）
 
   function formatSize(bytes) {
     if (bytes > 1024 * 1024) return (bytes / 1024 / 1024).toFixed(1) + ' MB';
@@ -52,8 +63,17 @@
     pendingCount.textContent = pending.length;
     pendingBlock.classList.toggle('hidden', pending.length === 0);
     btnSubmit.disabled = pending.length === 0;
+    updateHint();
+  }
+
+  function isTexOutput() { return outputSelect.value === 'tex'; }
+
+  function updateHint() {
+    const tex = isTexOutput();
     submitHint.textContent = pending.length
-      ? pending.length + ' 个文件待解析' : '先添加文件';
+      ? pending.length + (tex ? ' 个文件待 TeX 重排' : ' 个文件待解析')
+      : (tex ? '先添加 PDF 文件' : '先添加文件');
+    if (btnSubmitText) btnSubmitText.textContent = tex ? '开始重排' : '开始解析';
   }
 
   async function uploadFiles(files) {
@@ -111,18 +131,67 @@
     renderPending();
   });
 
+  /* 输出类型：TeX 重排时展开选项行（重排模式 / 书名 / 作者 / 封面图） */
+  outputSelect.addEventListener('change', function () {
+    texOptions.classList.toggle('hidden', !isTexOutput());
+    updateHint();
+  });
+
+  /* 封面图：即时上传到 inbox，提交时把路径带给任务（后端校验归属与格式） */
+  btnCover.addEventListener('click', function () { coverInput.click(); });
+  coverInput.addEventListener('change', async function () {
+    const file = (coverInput.files || [])[0];
+    coverInput.value = '';
+    if (!file) return;
+    const dot = file.name.lastIndexOf('.');
+    const ext = dot >= 0 ? file.name.slice(dot).toLowerCase() : '';
+    if (['.png', '.jpg', '.jpeg', '.pdf'].indexOf(ext) < 0) {
+      WS.toast('封面图仅支持 png / jpg / pdf：' + file.name, 'err');
+      return;
+    }
+    const fd = new FormData();
+    fd.append('file', file);
+    try {
+      const data = await WS.api('/api/upload', { method: 'POST', body: fd });
+      cover = { path: data.path, name: data.name };
+      coverHint.textContent = '已选封面：' + data.name;
+      btnCover.textContent = '更换封面图…';
+      btnCoverClear.classList.remove('hidden');
+    } catch (err) {
+      WS.toast('封面图上传失败：' + err.message, 'err');
+    }
+  });
+  btnCoverClear.addEventListener('click', function () {
+    cover = null;
+    coverHint.textContent = '未选择封面（书名 / 作者将排为文字封面）';
+    btnCover.textContent = '选择封面图…';
+    btnCoverClear.classList.add('hidden');
+  });
+
   /* 提交：逐个建任务；失败的留在待提交列表 */
   btnSubmit.addEventListener('click', async function () {
     const checked = document.querySelector('input[name="tier"]:checked');
     const tier = checked ? checked.value : 'standard';
     const pages = (document.getElementById('pages-input').value.trim() || 'all');
+    const tex = isTexOutput();
+    const base = { tier: tier, pages: pages };
+    if (tex) {
+      base.kind = 'tex';
+      base.tex_mode = texModeSelect.value;
+      base.title = texTitleInput.value.trim();
+      base.author = texAuthorInput.value.trim();
+      if (cover) base.cover_path = cover.path;
+    }
     btnSubmit.disabled = true;
     let ok = 0;
     for (const item of pending.slice()) {
+      if (tex && !/\.pdf$/i.test(item.name)) {
+        WS.toast('跳过 ' + item.name + '：TeX 重排仅支持 PDF', 'err');
+        continue;
+      }
       try {
-        await WS.postJSON('/api/tasks', {
-          input_path: item.path, tier: tier, pages: pages,
-        });
+        await WS.postJSON('/api/tasks',
+          Object.assign({ input_path: item.path }, base));
         ok += 1;
         pending.splice(pending.indexOf(item), 1);
         renderPending();
@@ -131,7 +200,7 @@
       }
     }
     btnSubmit.disabled = pending.length === 0;
-    if (ok) WS.toast('已提交 ' + ok + ' 个解析任务', 'ok');
+    if (ok) WS.toast('已提交 ' + ok + (tex ? ' 个 TeX 重排任务' : ' 个解析任务'), 'ok');
     if (window.WSTasks) window.WSTasks.refresh();
   });
 

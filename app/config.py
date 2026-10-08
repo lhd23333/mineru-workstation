@@ -32,6 +32,17 @@ UPLOAD_EXTENSIONS = {".pdf", ".png", ".jpg", ".jpeg"}
 # MinerU 解析档位（UI 下拉与后端校验共用同一来源）
 TIERS = ("flash", "basic", "standard", "advanced")
 
+# ---------- 电子书 TeX 重排（subprocess 调用「影印书处理」仓库工具链） ----------
+
+# 工具链仓库根目录（含 工具/json_to_tex.py 与自带 .venv）；环境变量可覆盖
+SCAN2TEX_DIR_DEFAULT = r"D:\data\学习\清华\课程资料\大二上\个人项目\影印书处理"
+# 重排模式：book=整体重排 / perpage=逐页重排（UI 下拉与后端校验共用同一来源）
+TEX_MODES = ("book", "perpage")
+# 封面图允许的格式（与 json_to_tex.py 的 _COVER_EXTS 一致）
+COVER_EXTENSIONS = {".png", ".jpg", ".jpeg", ".pdf"}
+XELATEX_EXE_DEFAULT = (
+    r"C:\Users\Lenovo\AppData\Local\Programs\MiKTeX\miktex\bin\x64\xelatex.exe")
+
 
 def mineru_exe() -> str | None:
     """定位 mineru 可执行文件：显式环境变量 > 默认 conda 环境 > PATH。"""
@@ -41,6 +52,32 @@ def mineru_exe() -> str | None:
     if Path(MINERU_EXE_DEFAULT).exists():
         return MINERU_EXE_DEFAULT
     return shutil.which("mineru")
+
+
+def scan2tex_dir() -> Path | None:
+    """定位「影印书处理」仓库：显式环境变量 > 默认路径；无效返回 None。"""
+    env = os.environ.get("WORKSTATION_SCAN2TEX_DIR")
+    root = Path(env) if env else Path(SCAN2TEX_DIR_DEFAULT)
+    return root if (root / "工具" / "json_to_tex.py").is_file() else None
+
+
+def scan2tex_python() -> str | None:
+    """影印书处理仓库自带 venv 解释器（fitz 等依赖装在这里，不能换别的 python）。"""
+    root = scan2tex_dir()
+    if root is None:
+        return None
+    py = root / ".venv" / "Scripts" / "python.exe"
+    return str(py) if py.is_file() else None
+
+
+def xelatex_exe() -> str | None:
+    """定位 xelatex：显式环境变量 > 默认 MiKTeX 路径 > PATH。"""
+    env = os.environ.get("WORKSTATION_XELATEX")
+    if env:
+        return env
+    if Path(XELATEX_EXE_DEFAULT).exists():
+        return XELATEX_EXE_DEFAULT
+    return shutil.which("xelatex")
 
 
 def ensure_dirs() -> None:
