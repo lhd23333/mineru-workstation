@@ -33,10 +33,11 @@ class CreateTaskPayload(BaseModel):
     tier: str | None = None
     pages: str | None = None
     kind: str | None = None        # parse（默认，Markdown 解析）| tex（电子书 TeX 重排）
+                                   # | epub（EPUB → TeX/PDF）
     tex_mode: str | None = None    # tex 任务：book（整体重排，默认）| perpage（逐页重排）
     toc_columns: int | None = None  # tex 任务：目录栏数 1=单栏（默认）/ 2=双栏
-    title: str | None = None       # tex 任务：书名（可选，默认取文件名）
-    author: str | None = None      # tex 任务：作者（可选）
+    title: str | None = None       # tex / epub 任务：书名（可选，默认取文件名 / EPUB 元数据）
+    author: str | None = None      # tex / epub 任务：作者（可选）
     cover_path: str | None = None  # tex 任务：封面图（须为上传目录内的图片，可选）
     photo_scan: bool | None = None  # tex 任务：启用黑白扫描化预处理（仅 PDF，可选）
 
@@ -86,6 +87,21 @@ def _validate_tex_params(payload: CreateTaskPayload, input_path: Path) -> dict:
     return {"mode": tex_mode, "toc_columns": toc_columns, "title": title,
             "author": author, "cover_path": cover_path,
             "photo_scan": bool(payload.photo_scan)}
+
+
+def _validate_epub_params(payload: CreateTaskPayload, input_path: Path) -> dict:
+    """校验 epub 任务参数并归一化。返回写入 params 的 dict。
+
+    epub 线不经 MinerU 解析，与解析档位 / 页码范围无关；书名 / 作者留空
+    时由 epub_to_tex.py 使用 EPUB 自带 dc:title / dc:creator。
+    """
+    if input_path.suffix.lower() != ".epub":
+        raise HTTPException(400, "EPUB 转换仅支持 .epub 文件")
+    title = (payload.title or "").strip()
+    author = (payload.author or "").strip()
+    if len(title) > 120 or len(author) > 120:
+        raise HTTPException(400, "书名 / 作者过长（各限 120 字以内）")
+    return {"title": title, "author": author}
 
 
 # ---------- 基础 ----------
@@ -140,19 +156,25 @@ def create_task(payload: CreateTaskPayload):
     if not input_path.is_file():
         raise HTTPException(400, f"文件不存在：{input_path.name}")
 
-    tier = (payload.tier or config.MINERU_DEFAULT_TIER).strip().lower()
-    if tier not in config.TIERS:
-        raise HTTPException(400, f"未知解析档位：{tier}（可选 {', '.join(config.TIERS)}）")
-    pages = (payload.pages or "all").strip() or "all"
-    if pages != "all" and not _PAGES_RE.fullmatch(pages):
-        raise HTTPException(400, f"页码范围格式不正确：{pages}（示例：1-5,8，或 all）")
-
     kind = (payload.kind or "parse").strip().lower()
-    if kind not in ("parse", "tex"):
+    if kind not in ("parse", "tex", "epub"):
         raise HTTPException(400, f"未知任务类型：{kind}")
-    params: dict = {"tier": tier, "pages": pages}
-    if kind == "tex":
-        params.update(_validate_tex_params(payload, input_path))
+    if kind == "epub":
+        # EPUB 线不经 MinerU 解析：不校验也不落 tier/pages（params 仅书名/作者）
+        params: dict = _validate_epub_params(payload, input_path)
+    else:
+        tier = (payload.tier or config.MINERU_DEFAULT_TIER).strip().lower()
+        if tier not in config.TIERS:
+            raise HTTPException(400, f"未知解析档位：{tier}（可选 {', '.join(config.TIERS)}）")
+        pages = (payload.pages or "all").strip() or "all"
+        if pages != "all" and not _PAGES_RE.fullmatch(pages):
+            raise HTTPException(400, f"页码范围格式不正确：{pages}（示例：1-5,8，或 all）")
+        params = {"tier": tier, "pages": pages}
+        if kind == "tex":
+            params.update(_validate_tex_params(payload, input_path))
+        elif input_path.suffix.lower() == ".epub":
+            # 防呆：上传目录已有 .epub 后，API 直调 parse 也给出明确指引
+            raise HTTPException(400, "EPUB 文件请选择「EPUB → TeX/PDF」输出模式")
 
     task_id = uuid.uuid4().hex
     job_dir = config.JOBS_DIR / task_id
@@ -262,8 +284,8 @@ def job_file(task_id: str, rel_path: str):
 @router.get("/tasks/{task_id}/download")
 def download_task(task_id: str, artifact: str = ""):
     task = _get_or_404(task_id)
-    if task.kind == "tex":
-        return _download_tex_artifact(task, artifact or "pdf")
+    if task.kind in ("tex", "epub"):
+        return _download_book_artifact(task, artifact or "pdf")
     md_path = Path(task.job_dir) / "result.md"
     if not md_path.is_file():
         raise HTTPException(404, "产物文件缺失")
@@ -277,8 +299,11 @@ def _safe_stem(text: str) -> str:
     return cleaned or "book"
 
 
-def _download_tex_artifact(task, artifact: str):
-    """TeX 重排产物下载：pdf（成书）/ tex（源码）/ zip（逐页片段包）。"""
+def _download_book_artifact(task, artifact: str):
+    """TeX 类产物下载（tex 重排 / EPUB 转换）：pdf（成书）/ tex（源码）/ zip（逐页片段包）。
+
+    EPUB 线 result 不含 mode 键，天然走 book 分支（book.pdf / book.tex）。
+    """
     job_dir = Path(task.job_dir)
     res = task.result or {}
     mode = res.get("mode") or task.params.get("mode") or "book"

@@ -16,9 +16,10 @@
          title="all = 全部页面；也可写 1-5,8 指定范围">
   <span class="options-label">输出</span>
   <select id="output-select" class="input"
-          title="Markdown 解析：导出图文 Markdown；电子书 TeX 重排：LaTeX 排版并编译成书">
+          title="Markdown 解析：导出图文 Markdown；电子书 TeX 重排：LaTeX 排版并编译成书；EPUB → TeX/PDF：EPUB 电子书直排（待提交列表含 .epub 时自动切换）">
     <option value="parse" selected>Markdown 解析</option>
     <option value="tex">电子书 TeX 重排</option>
+    <option value="epub" id="output-epub-opt" hidden>EPUB → TeX/PDF</option>
   </select>
   <span class="options-hint" id="submit-hint">先添加文件</span>
 </div>
@@ -56,8 +57,18 @@
   <span class="options-hint" id="cover-hint">未选择封面（书名 / 作者将排为文字封面）</span>
 </div>
 
+<div class="options-bar hidden" id="epub-options">
+  <span class="options-label">书名</span>
+  <input type="text" id="epub-title-input" class="input input-wide"
+         placeholder="留空使用 EPUB 自带书名" maxlength="120">
+  <span class="options-label">作者</span>
+  <input type="text" id="epub-author-input" class="input"
+         placeholder="留空使用 EPUB 自带作者" maxlength="120">
+  <span class="options-hint">EPUB 自带封面图将自动使用</span>
+</div>
+
 <main class="content">
-  <input type="file" id="file-input" multiple accept=".pdf,.png,.jpg,.jpeg" hidden>
+  <input type="file" id="file-input" multiple accept=".pdf,.png,.jpg,.jpeg,.epub" hidden>
 
   <section class="block hidden is-empty" id="pending-block">
     <header class="block-head">待提交 <span class="count" id="pending-count">0</span>

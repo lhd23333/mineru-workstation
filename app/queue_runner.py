@@ -1,4 +1,4 @@
-"""后台任务执行器：单 worker 线程串行执行解析 / TeX 重排任务。
+"""后台任务执行器：单 worker 线程串行执行解析 / TeX 重排 / EPUB 转换任务。
 
 - 单线程串行：8GB 显存 + MinerU 单租户，一次只跑一个解析
 - 取消：内存旗标；queued 任务被取到时直接置取消，running 任务由引擎在
@@ -13,7 +13,7 @@ import queue
 import threading
 
 from . import store
-from .engines import mineru_local, tex_reflow
+from .engines import epub_tex, mineru_local, tex_reflow
 from .models import (
     ACTIVE_STATUSES,
     STATUS_CANCELLED,
@@ -102,6 +102,15 @@ def _execute(task_id: str) -> None:
                 progress_cb=progress_cb,
                 cancel_check=cancel_check,
             )
+        elif task.kind == "epub":
+            result = epub_tex.convert_to_dir(
+                task.input_path,
+                task.job_dir,
+                title=task.params.get("title"),
+                author=task.params.get("author"),
+                progress_cb=progress_cb,
+                cancel_check=cancel_check,
+            )
         else:
             client = mineru_local.MineruLocalClient(tier=task.params.get("tier"))
             result = client.parse_to_dir(
@@ -115,6 +124,11 @@ def _execute(task_id: str) -> None:
                           stage="完成", result=result,
                           finished_at=store.now_iso())
         logger.info("任务完成: %s (%s)", task_id, task.input_name)
+    except epub_tex.EpubTexCancelled:
+        # 本地链路，进程树已杀掉，无服务端缓存语义
+        store.update_task(task_id, status=STATUS_CANCELLED, stage="已取消",
+                          finished_at=store.now_iso())
+        logger.info("任务被取消: %s", task_id)
     except (mineru_local.MineruCancelled, tex_reflow.TexReflowCancelled):
         # 服务端任务可能仍在解析——保留缓存，重试会直接命中
         store.update_task(

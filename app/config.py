@@ -26,8 +26,8 @@ MINERU_BASE_URL = os.environ.get("WORKSTATION_MINERU_URL", "http://127.0.0.1:159
 MINERU_EXE_DEFAULT = r"D:\Miniconda\envs\mineru\Scripts\mineru.exe"
 MINERU_DEFAULT_TIER = os.environ.get("WORKSTATION_MINERU_TIER", "standard")
 
-# 允许上传的扩展名（M1 以 PDF 为主，兼顾 MinerU 支持的图片）
-UPLOAD_EXTENSIONS = {".pdf", ".png", ".jpg", ".jpeg"}
+# 允许上传的扩展名（MinerU 支持 PDF/图片；.epub 走 EPUB → TeX/PDF 直排线）
+UPLOAD_EXTENSIONS = {".pdf", ".png", ".jpg", ".jpeg", ".epub"}
 
 # MinerU 解析档位（UI 下拉与后端校验共用同一来源）
 TIERS = ("flash", "basic", "standard", "advanced")
@@ -78,6 +78,19 @@ def photo_scan_script() -> Path | None:
     if root is None:
         return None
     script = root / "工具" / "photo2scan.py"
+    return script if script.is_file() else None
+
+
+def epub_to_tex_script() -> Path | None:
+    """EPUB → TeX/PDF 工具入口（工具/epub_to_tex.py）；仓库无效时 None。
+
+    该工具 import 同目录 json_to_tex.py，故直接复用 scan2tex_dir() 的探针
+    （探针本身即检查 工具/json_to_tex.py 存在）。
+    """
+    root = scan2tex_dir()
+    if root is None:
+        return None
+    script = root / "工具" / "epub_to_tex.py"
     return script if script.is_file() else None
 
 

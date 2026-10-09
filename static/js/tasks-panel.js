@@ -22,12 +22,13 @@
     ].join('|');
   }
 
-  /* 档位列：解析任务显示档位；TeX 重排任务显示模式（整体 / 逐页） */
+  /* 档位列：解析任务显示档位；TeX 重排显示模式（整体 / 逐页）；EPUB 转换无档位 */
   function kindLabel(task) {
     const params = task.params || {};
     if (task.kind === 'tex') {
       return params.mode === 'perpage' ? 'TeX·逐页' : 'TeX·整体';
     }
+    if (task.kind === 'epub') return 'EPUB 转换';
     return params.tier || (task.result || {}).tier || '—';
   }
 
@@ -96,33 +97,34 @@
       act.appendChild(cancel);
     } else if (group === 'done') {
       const r = task.result || {};
-      const isTex = task.kind === 'tex';
-      const perpage = isTex &&
+      /* tex / epub 均产出 book.tex + book.pdf，共用同一组按钮（zip 仅逐页重排） */
+      const isBook = task.kind === 'tex' || task.kind === 'epub';
+      const perpage = task.kind === 'tex' &&
         (r.mode === 'perpage' || (task.params || {}).mode === 'perpage');
       tr.appendChild(td('cell-mono', r.elapsed_s != null ? r.elapsed_s + ' s' : '—'));
-      tr.appendChild(td('cell-mono', isTex
+      tr.appendChild(td('cell-mono', isBook
         ? (r.pages != null ? r.pages + ' 页' : '—')
         : ((r.image_count || 0) + ' 张')));
 
-      const preview = WS.iconButton('i-eye', isTex ? '预览 PDF（新窗口）' : '预览 Markdown');
+      const preview = WS.iconButton('i-eye', isBook ? '预览 PDF（新窗口）' : '预览 Markdown');
       preview.addEventListener('click', function () {
-        if (isTex && r.pdf) {
+        if (isBook && r.pdf) {
           window.open('/api/tasks/' + task.id + '/file/' + r.pdf, '_blank');
         } else if (window.WSPreview) {
           window.WSPreview.open(task.id, task.input_name);
         }
       });
-      const download = WS.iconButton('i-download', isTex ? '下载 PDF' : '下载 Markdown');
+      const download = WS.iconButton('i-download', isBook ? '下载 PDF' : '下载 Markdown');
       download.addEventListener('click', function () {
         window.location.href = '/api/tasks/' + task.id + '/download'
-          + (isTex ? '?artifact=pdf' : '');
+          + (isBook ? '?artifact=pdf' : '');
       });
       const folder = WS.iconButton('i-folder', '打开产物文件夹');
       folder.addEventListener('click', function () { revealTask(task); });
       const del = WS.iconButton('i-trash', '删除任务记录', 'danger');
       del.addEventListener('click', function () { removeTask(task); });
       act.append(preview, download);
-      if (isTex) {
+      if (isBook) {
         const extra = WS.iconButton('i-file',
           perpage ? '下载逐页片段包（zip）' : '下载 TeX 源码');
         extra.addEventListener('click', function () {
@@ -134,8 +136,10 @@
       act.append(folder, del);
     } else {
       const reason = task.error ? shortError(task.error)
-        : (task.status === 'cancelled' ? '已终止（服务端可能仍在解析，重试可命中缓存）'
-                                       : '已中断（重启前未完成，可重试）');
+        : (task.status === 'cancelled'
+            ? (task.kind === 'epub' ? '已取消'
+                                    : '已终止（服务端可能仍在解析，重试可命中缓存）')
+            : '已中断（重启前未完成，可重试）');
       tr.appendChild(td('cell-err', reason, task.error || reason));
 
       const retry = WS.iconButton('i-retry', '重试');

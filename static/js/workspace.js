@@ -18,6 +18,9 @@
   const photoScanCheck = document.getElementById('photo-scan-check');
   const texTitleInput = document.getElementById('tex-title-input');
   const texAuthorInput = document.getElementById('tex-author-input');
+  const epubOptions = document.getElementById('epub-options');
+  const epubTitleInput = document.getElementById('epub-title-input');
+  const epubAuthorInput = document.getElementById('epub-author-input');
   const coverInput = document.getElementById('cover-input');
   const btnCover = document.getElementById('btn-cover');
   const btnCoverClear = document.getElementById('btn-cover-clear');
@@ -65,17 +68,45 @@
     pendingCount.textContent = pending.length;
     pendingBlock.classList.toggle('hidden', pending.length === 0);
     btnSubmit.disabled = pending.length === 0;
-    updateHint();
+    syncOutputMode();
   }
 
   function isTexOutput() { return outputSelect.value === 'tex'; }
+  function isEpubOutput() { return outputSelect.value === 'epub'; }
+
+  function hasEpubPending() {
+    return pending.some(function (item) { return /\.epub$/i.test(item.name); });
+  }
+
+  /* 输出模式自动识别：待提交列表含 .epub 时自动切到「EPUB → TeX/PDF」并
+     锁定（其余输出模式禁用）；列表中没有 .epub 时解锁还原。顺序要紧：
+     先切 value 再动 disabled——若当前选中项先被 disable，浏览器可能把
+     选中项弹走。 */
+  function syncOutputMode() {
+    const epubPending = hasEpubPending();
+    document.getElementById('output-epub-opt').hidden = !epubPending;
+    if (epubPending) outputSelect.value = 'epub';
+    else if (outputSelect.value === 'epub') outputSelect.value = 'parse';
+    for (let i = 0; i < outputSelect.options.length; i += 1) {
+      const opt = outputSelect.options[i];
+      if (opt.value !== 'epub') opt.disabled = epubPending;
+    }
+    texOptions.classList.toggle('hidden', !isTexOutput());
+    epubOptions.classList.toggle('hidden', !isEpubOutput());
+    updateHint();
+  }
 
   function updateHint() {
-    const tex = isTexOutput();
-    submitHint.textContent = pending.length
-      ? pending.length + (tex ? ' 个文件待 TeX 重排' : ' 个文件待解析')
-      : (tex ? '先添加 PDF 文件' : '先添加文件');
-    if (btnSubmitText) btnSubmitText.textContent = tex ? '开始重排' : '开始解析';
+    const mode = outputSelect.value;
+    const suffix = mode === 'tex' ? ' 个文件待 TeX 重排'
+      : (mode === 'epub' ? ' 个文件待 EPUB 转换' : ' 个文件待解析');
+    const emptyHint = mode === 'tex' ? '先添加 PDF 文件'
+      : (mode === 'epub' ? '先添加 EPUB 文件' : '先添加文件');
+    submitHint.textContent = pending.length ? pending.length + suffix : emptyHint;
+    if (btnSubmitText) {
+      btnSubmitText.textContent = mode === 'tex' ? '开始重排'
+        : (mode === 'epub' ? '开始转换' : '开始解析');
+    }
   }
 
   async function uploadFiles(files) {
@@ -133,10 +164,10 @@
     renderPending();
   });
 
-  /* 输出类型：TeX 重排时展开选项行（重排模式 / 目录栏数 / 书名 / 作者 / 封面图） */
+  /* 输出类型：TeX 重排展开重排选项行；EPUB 展开书名/作者行（手动切换同样
+     走 syncOutputMode，保证选项行显隐与锁定状态一致） */
   outputSelect.addEventListener('change', function () {
-    texOptions.classList.toggle('hidden', !isTexOutput());
-    updateHint();
+    syncOutputMode();
   });
 
   /* 封面图：即时上传到 inbox，提交时把路径带给任务（后端校验归属与格式） */
@@ -175,7 +206,10 @@
     const checked = document.querySelector('input[name="tier"]:checked');
     const tier = checked ? checked.value : 'standard';
     const pages = (document.getElementById('pages-input').value.trim() || 'all');
+    /* 循环外捕获一次：循环内 renderPending() 会在最后一个 .epub 提交走后
+       自动解锁并弹回模式，不能影响本次提交的类型判定 */
     const tex = isTexOutput();
+    const epub = isEpubOutput();
     const base = { tier: tier, pages: pages };
     if (tex) {
       base.kind = 'tex';
@@ -185,12 +219,20 @@
       base.author = texAuthorInput.value.trim();
       base.photo_scan = !!(photoScanCheck && photoScanCheck.checked);
       if (cover) base.cover_path = cover.path;
+    } else if (epub) {
+      base.kind = 'epub';
+      base.title = epubTitleInput.value.trim();
+      base.author = epubAuthorInput.value.trim();
     }
     btnSubmit.disabled = true;
     let ok = 0;
     for (const item of pending.slice()) {
       if (tex && !/\.pdf$/i.test(item.name)) {
         WS.toast('跳过 ' + item.name + '：TeX 重排仅支持 PDF', 'err');
+        continue;
+      }
+      if (epub && !/\.epub$/i.test(item.name)) {
+        WS.toast('跳过 ' + item.name + '：EPUB 转换仅支持 .epub 文件', 'err');
         continue;
       }
       try {
@@ -204,7 +246,11 @@
       }
     }
     btnSubmit.disabled = pending.length === 0;
-    if (ok) WS.toast('已提交 ' + ok + (tex ? ' 个 TeX 重排任务' : ' 个解析任务'), 'ok');
+    if (ok) {
+      const what = tex ? ' 个 TeX 重排任务'
+        : (epub ? ' 个 EPUB 转换任务' : ' 个解析任务');
+      WS.toast('已提交 ' + ok + what, 'ok');
+    }
     if (window.WSTasks) window.WSTasks.refresh();
   });
 
