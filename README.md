@@ -27,8 +27,8 @@ PDF ──(MinerU 解析，保留结构/公式/表格)──▶ Markdown ──(
 | 阶段 | 内容 | 状态 |
 |---|---|---|
 | M1 | 转换工作台：拖入文件 → 选档位 → 队列执行 → 实时进度 → 结果预览/下载 | ✅ 可用 |
-| TeX 重排 | 上传 PDF → 电子书 TeX 重排（整体 / 逐页，默认整体）+ 目录栏数（单栏 / 双栏）+ 自定义封面（书名 / 作者 / 封面图）→ 成书 PDF | ✅ 可用（依赖「影印书处理」工具链） |
-| EPUB 转换 | 上传 .epub → 自动识别并锁定输出模式（书名 / 作者可覆盖元数据，留空用 EPUB 自带；自带封面自动使用）→ LaTeX 直排成书 PDF + TeX 源码 | ✅ 可用（依赖「影印书处理」工具链） |
+| TeX 重排 | 上传 PDF → 电子书 TeX 重排（整体 / 逐页，默认整体）+ 目录栏数（单栏 / 双栏）+ 自定义封面（书名 / 作者 / 封面图）→ 成书 PDF | ✅ 可用（依赖 [scan2tex-tools](https://github.com/lhd23333/scan2tex-tools) 工具链） |
+| EPUB 转换 | 上传 .epub → 自动识别并锁定输出模式（书名 / 作者可覆盖元数据，留空用 EPUB 自带；自带封面自动使用）→ LaTeX 直排成书 PDF + TeX 源码 | ✅ 可用（依赖 [scan2tex-tools](https://github.com/lhd23333/scan2tex-tools) 工具链） |
 | M2 | 监控面板：MinerU 服务启停、GPU 显存、任务历史统计 | 规划 |
 | M3 | 输出链路：md→EPUB（目录/公式/图片）、md→TeX、扫描书→EPUB、k2pdfopt 重排 | 规划 |
 | M4 | 流水线与批量：步骤卡片管线、文件夹批量、监视目录 | 规划 |
@@ -36,7 +36,7 @@ PDF ──(MinerU 解析，保留结构/公式/表格)──▶ Markdown ──(
 ## 依赖
 
 - 核心：本地部署的 [MinerU](https://github.com/opendatalab/MinerU) 4.x（含本地 doclib 服务）
-- TeX 重排 / EPUB 转换（可选）：xelatex（MiKTeX / TeX Live）+ 本机「影印书处理」工具链仓库（工具脚本与自带 `.venv`）；未配置时提交会给出可操作报错（路径见环境变量表）
+- TeX 重排 / EPUB 转换（可选）：xelatex（MiKTeX / TeX Live）+ [scan2tex-tools](https://github.com/lhd23333/scan2tex-tools) 工具链仓库（工具脚本与自带 `.venv`；作者本机开发仓为「影印书处理」，接口一致）；未配置时提交会给出可操作报错（路径见环境变量表）
 - M3 起可选外部工具：Pandoc、Calibre（`ebook-convert`）、k2pdfopt、[pdf-craft](https://github.com/oomol-lab/pdf-craft)
 
 ## 快速开始
@@ -88,7 +88,7 @@ python -m venv .venv
 | `WORKSTATION_MINERU_TIER` | `standard` | 默认解析档位 |
 | `WORKSTATION_DATA_DIR` | `./data` | 数据库目录 |
 | `WORKSTATION_WORKSPACE_DIR` | `./workspace` | 工作区（上传文件与产物） |
-| `WORKSTATION_SCAN2TEX_DIR` | 自动探测（本机默认路径） | 「影印书处理」工具链仓库根目录（TeX 重排 / EPUB 转换用） |
+| `WORKSTATION_SCAN2TEX_DIR` | 自动探测（本机默认路径） | 工具链仓库根目录（[scan2tex-tools](https://github.com/lhd23333/scan2tex-tools) / 本机「影印书处理」仓），TeX 重排 / EPUB 转换用 |
 | `WORKSTATION_XELATEX` | 自动探测 | `xelatex` 可执行文件路径（TeX 重排 / EPUB 转换编译用） |
 
 ### 测试 / 冒烟
