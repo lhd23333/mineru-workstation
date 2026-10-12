@@ -22,7 +22,6 @@
   const epubTitleInput = document.getElementById('epub-title-input');
   const epubAuthorInput = document.getElementById('epub-author-input');
   const nupOptions = document.getElementById('nup-options');
-  const nupFrameCheck = document.getElementById('nup-frame-check');
   const coverInput = document.getElementById('cover-input');
   const btnCover = document.getElementById('btn-cover');
   const btnCoverClear = document.getElementById('btn-cover-clear');
@@ -75,7 +74,9 @@
 
   function isTexOutput() { return outputSelect.value === 'tex'; }
   function isEpubOutput() { return outputSelect.value === 'epub'; }
-  function isNupOutput() { return outputSelect.value === 'nup'; }
+  /* 六页缩印两档同级：nup = 无框；nup-frame = 加黑框（产物 _nup6_黑框.pdf） */
+  function isNupOutput() { return outputSelect.value === 'nup' || outputSelect.value === 'nup-frame'; }
+  function isNupFramed() { return outputSelect.value === 'nup-frame'; }
 
   function hasEpubPending() {
     return pending.some(function (item) { return /\.epub$/i.test(item.name); });
@@ -102,17 +103,18 @@
 
   function updateHint() {
     const mode = outputSelect.value;
+    const nup = isNupOutput();
     const suffix = mode === 'tex' ? ' 个文件待 TeX 重排'
       : (mode === 'epub' ? ' 个文件待 EPUB 转换'
-        : (mode === 'nup' ? ' 个文件待六页缩印' : ' 个文件待解析'));
+        : (nup ? ' 个文件待六页缩印' : ' 个文件待解析'));
     const emptyHint = mode === 'tex' ? '先添加 PDF 文件'
       : (mode === 'epub' ? '先添加 EPUB 文件'
-        : (mode === 'nup' ? '先添加 PDF 文件（横板课件）' : '先添加文件'));
+        : (nup ? '先添加 PDF 文件（横板课件）' : '先添加文件'));
     submitHint.textContent = pending.length ? pending.length + suffix : emptyHint;
     if (btnSubmitText) {
       btnSubmitText.textContent = mode === 'tex' ? '开始重排'
         : (mode === 'epub' ? '开始转换'
-          : (mode === 'nup' ? '开始缩印' : '开始解析'));
+          : (nup ? '开始缩印' : '开始解析'));
     }
   }
 
@@ -177,17 +179,6 @@
     syncOutputMode();
   });
 
-  /* 六页缩印「黑框」为常驻选项：勾选状态记入 localStorage（桌面版
-     private_mode=False 已持久化），下次打开自动沿用；不可用时静默默认不勾 */
-  try {
-    nupFrameCheck.checked = localStorage.getItem('ws.nupFrame') === '1';
-  } catch (err) { /* localStorage 不可用：保持默认不勾 */ }
-  nupFrameCheck.addEventListener('change', function () {
-    try {
-      localStorage.setItem('ws.nupFrame', nupFrameCheck.checked ? '1' : '0');
-    } catch (err) { /* 忽略写入失败 */ }
-  });
-
   /* 封面图：即时上传到 inbox，提交时把路径带给任务（后端校验归属与格式） */
   btnCover.addEventListener('click', function () { coverInput.click(); });
   coverInput.addEventListener('change', async function () {
@@ -229,6 +220,7 @@
     const tex = isTexOutput();
     const epub = isEpubOutput();
     const nup = isNupOutput();
+    const nupFramed = isNupFramed();
     const base = { tier: tier, pages: pages };
     if (tex) {
       base.kind = 'tex';
@@ -244,7 +236,7 @@
       base.author = epubAuthorInput.value.trim();
     } else if (nup) {
       base.kind = 'nup';
-      base.frame = !!(nupFrameCheck && nupFrameCheck.checked);
+      base.frame = nupFramed;   // 「六页缩印 · 加黑框」模式（同级下拉项）
     }
     btnSubmit.disabled = true;
     let ok = 0;

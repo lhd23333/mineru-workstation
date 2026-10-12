@@ -6,7 +6,8 @@
     源 PDF → 每 6 页一组拼到一张 A4 竖版（2 列 × 3 行、行优先、等比居中、
     不旋转；等高网格版式〔用户决策 2026-10-12 回归〕，引擎另有 fit
     贴内容版式保留为可选项）→ job_dir/<stem>_nup6.pdf；
-    frame=True 时给每个已填内容的格子描细黑框（默认不加）。
+    frame=True 时给每个已填内容的格子描细黑框（默认不加），产物名改为
+    <stem>_nup6_黑框.pdf（与无框版区分，result 与下载名同步）。
 
 进度：解析 stdout 锚点（"[nup] 打开…"/"[i/M] 拼装…"/"[nup] 完成…"）
 映射 6..88；取消：逐行检查并 taskkill 杀进程树。纯 CPU 秒级任务，小文件
@@ -59,7 +60,8 @@ def impose_to_dir(input_pdf, job_dir, *, frame: bool = False,
                   progress_cb=None, cancel_check=None) -> dict:
     """PDF → job_dir/<stem>_nup6.pdf；返回产物汇总 dict。
 
-    frame=True 时给每个已填内容的格子描细黑框（默认不加）。
+    frame=True 时给每个已填内容的格子描细黑框（默认不加），产物名改为
+    <stem>_nup6_黑框.pdf。
     progress_cb(percent, stage) 报告进度（0..100，本引擎内部刻度，
     由调用方映射到任务总进度）；cancel_check() 返回 True 时抛 PdfNupCancelled。
     """
@@ -137,6 +139,12 @@ def impose_to_dir(input_pdf, job_dir, *, frame: bool = False,
         if not cands:
             raise PdfNupError(f"缩印产物缺失：{_tail(tail)}")
         out_pdf = cands[-1]
+    if frame and not out_pdf.stem.endswith("_黑框"):
+        # 黑框版改名区分（工具只认 _nup6.pdf；replace 覆盖式重命名，
+        # 重试场景下同名旧产物直接被替换）
+        renamed = out_pdf.with_name(out_pdf.stem + "_黑框" + out_pdf.suffix)
+        out_pdf.replace(renamed)
+        out_pdf = renamed
     elapsed = round(time.time() - started, 1)
     _report(progress_cb, PROGRESS_CAP,
             f"缩印完成（{pages} 页 → {sheets} 面，{elapsed:.0f}s）")

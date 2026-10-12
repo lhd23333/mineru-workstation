@@ -1,12 +1,13 @@
 """端到端冒烟（六页缩印）：上传 → 建 nup 任务 → 轮询 → 校验产物与下载路由。
 
-用法：.venv\\Scripts\\python.exe tools\\e2e_nup.py <pdf路径> [--port 8801] [--timeout 300]
+用法：.venv\\Scripts\\python.exe tools\\e2e_nup.py <pdf路径> [--base http://127.0.0.1:8801] [--timeout 300] [--frame]
 
 前置：工作站服务已在本机运行（python -m app.main），且「影印书处理」仓库的
 工具/pdf_nup.py 与仓库根 .venv（pymupdf）可用（见 README 环境变量表）。
 
 校验内容：终态 done、params.cols/rows = 2/3 且 params.frame = --frame、
-result.frame 与之一致、result.pdf 为 <stem>_nup6.pdf、
+result.frame 与之一致、result.pdf 为 <stem>_nup6.pdf（--frame 时为
+<stem>_nup6_黑框.pdf）、
 result.pages 与引擎报告一致且 sheets = ceil(pages/6)、下载 artifact=pdf 为
 %PDF- 且字节数 > 0、请求 artifact=tex 应被拒绝 400。
 """
@@ -60,7 +61,7 @@ def main() -> int:
     ap.add_argument("--base", default="http://127.0.0.1:8801")
     ap.add_argument("--timeout", type=float, default=300.0)
     ap.add_argument("--frame", action="store_true",
-                    help="勾选黑框（验证 frame 参数全链路透传；默认不带框）")
+                    help="走「加黑框」档（验证 frame 参数全链路透传；默认无框档）")
     args = ap.parse_args()
     base = args.base.rstrip("/")
     pdf = Path(args.pdf).resolve()
@@ -99,9 +100,10 @@ def main() -> int:
         print(f"[失败] result.frame 应为 {args.frame}，实际 {res.get('frame')}")
         return 1
     # 产物名跟随服务端实际 input（inbox 防重名会给文件加数字前缀，
-    # 不能用本地文件名推断）
+    # 不能用本地文件名推断）；黑框版后缀为 _nup6_黑框（与无框版区分）
     input_name = fin.get("input_name") or task.get("input_name") or pdf.name
-    want_pdf = f"{Path(input_name).stem}_nup6.pdf"
+    suffix = "_nup6_黑框" if args.frame else "_nup6"
+    want_pdf = f"{Path(input_name).stem}{suffix}.pdf"
     if res.get("pdf") != want_pdf:
         print(f"[失败] result.pdf 应为 {want_pdf}，实际 {res.get('pdf')}")
         return 1
