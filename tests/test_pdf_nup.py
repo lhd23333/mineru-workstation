@@ -11,7 +11,7 @@ from fastapi import HTTPException
 
 from app import config
 from app.engines import pdf_nup
-from app.routes.api import _validate_nup_params
+from app.routes.api import CreateTaskPayload, _validate_nup_params
 
 
 class TestMatchLine:
@@ -70,12 +70,20 @@ class TestFriendlyError:
 
 
 class TestValidateNupParams:
-    def test_pdf_ok(self):
-        assert _validate_nup_params(Path("x.pdf")) == {"cols": 2, "rows": 3}
+    def _payload(self, **kw):
+        return CreateTaskPayload(input_path="x.pdf", kind="nup", **kw)
+
+    def test_pdf_ok_default_no_frame(self):
+        assert _validate_nup_params(self._payload(), Path("x.pdf")) == {
+            "cols": 2, "rows": 3, "frame": False}
+
+    def test_frame_true_passthrough(self):
+        got = _validate_nup_params(self._payload(frame=True), Path("x.pdf"))
+        assert got["frame"] is True
 
     def test_non_pdf_suffix_400(self):
         with pytest.raises(HTTPException) as ei:
-            _validate_nup_params(Path("x.epub"))
+            _validate_nup_params(self._payload(), Path("x.epub"))
         assert ei.value.status_code == 400
 
 

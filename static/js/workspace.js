@@ -21,6 +21,8 @@
   const epubOptions = document.getElementById('epub-options');
   const epubTitleInput = document.getElementById('epub-title-input');
   const epubAuthorInput = document.getElementById('epub-author-input');
+  const nupOptions = document.getElementById('nup-options');
+  const nupFrameCheck = document.getElementById('nup-frame-check');
   const coverInput = document.getElementById('cover-input');
   const btnCover = document.getElementById('btn-cover');
   const btnCoverClear = document.getElementById('btn-cover-clear');
@@ -94,6 +96,7 @@
     }
     texOptions.classList.toggle('hidden', !isTexOutput());
     epubOptions.classList.toggle('hidden', !isEpubOutput());
+    nupOptions.classList.toggle('hidden', !isNupOutput());
     updateHint();
   }
 
@@ -230,6 +233,7 @@
       base.author = epubAuthorInput.value.trim();
     } else if (nup) {
       base.kind = 'nup';
+      base.frame = !!(nupFrameCheck && nupFrameCheck.checked);
     }
     btnSubmit.disabled = true;
     let ok = 0;

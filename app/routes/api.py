@@ -40,6 +40,7 @@ class CreateTaskPayload(BaseModel):
     author: str | None = None      # tex / epub 任务：作者（可选）
     cover_path: str | None = None  # tex 任务：封面图（须为上传目录内的图片，可选）
     photo_scan: bool | None = None  # tex 任务：启用黑白扫描化预处理（仅 PDF，可选）
+    frame: bool | None = None       # nup 任务：给每个小格描细黑框（可选，默认不加）
 
 
 class ServerActionPayload(BaseModel):
@@ -89,15 +90,15 @@ def _validate_tex_params(payload: CreateTaskPayload, input_path: Path) -> dict:
             "photo_scan": bool(payload.photo_scan)}
 
 
-def _validate_nup_params(input_path: Path) -> dict:
+def _validate_nup_params(payload: CreateTaskPayload, input_path: Path) -> dict:
     """校验 nup（六页缩印）任务参数并归一化。返回写入 params 的 dict。
 
-    缩印无用户参数（固定 2 列 × 3 行、行优先）；cols/rows 落档仅为任务
-    列表可读与将来留口。
+    版式固定 2 列 × 3 行、行优先；frame=给每格描细黑框（界面勾选，
+    默认不加）。cols/rows/frame 落档供任务列表与将来留口。
     """
     if input_path.suffix.lower() != ".pdf":
         raise HTTPException(400, "六页缩印仅支持 PDF 文件")
-    return {"cols": 2, "rows": 3}
+    return {"cols": 2, "rows": 3, "frame": bool(payload.frame)}
 
 
 def _validate_epub_params(payload: CreateTaskPayload, input_path: Path) -> dict:
@@ -172,7 +173,7 @@ def create_task(payload: CreateTaskPayload):
         raise HTTPException(400, f"未知任务类型：{kind}")
     if kind == "nup":
         # 缩印线不经 MinerU 解析：不校验也不落 tier/pages
-        params: dict = _validate_nup_params(input_path)
+        params: dict = _validate_nup_params(payload, input_path)
     elif kind == "epub":
         # EPUB 线不经 MinerU 解析：不校验也不落 tier/pages（params 仅书名/作者）
         params = _validate_epub_params(payload, input_path)

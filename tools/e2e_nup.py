@@ -5,7 +5,8 @@
 前置：工作站服务已在本机运行（python -m app.main），且「影印书处理」仓库的
 工具/pdf_nup.py 与仓库根 .venv（pymupdf）可用（见 README 环境变量表）。
 
-校验内容：终态 done、params.cols/rows = 2/3、result.pdf 为 <stem>_nup6.pdf、
+校验内容：终态 done、params.cols/rows = 2/3 且 params.frame = --frame、
+result.frame 与之一致、result.pdf 为 <stem>_nup6.pdf、
 result.pages 与引擎报告一致且 sheets = ceil(pages/6)、下载 artifact=pdf 为
 %PDF- 且字节数 > 0、请求 artifact=tex 应被拒绝 400。
 """
@@ -58,6 +59,8 @@ def main() -> int:
     ap.add_argument("pdf", help="源 PDF 路径")
     ap.add_argument("--base", default="http://127.0.0.1:8801")
     ap.add_argument("--timeout", type=float, default=300.0)
+    ap.add_argument("--frame", action="store_true",
+                    help="勾选黑框（验证 frame 参数全链路透传；默认不带框）")
     args = ap.parse_args()
     base = args.base.rstrip("/")
     pdf = Path(args.pdf).resolve()
@@ -67,9 +70,10 @@ def main() -> int:
 
     print(f"== 六页缩印：{pdf.name} ==")
     up = _upload(base, pdf)
-    resp = _SESSION.post(f"{base}/api/tasks",
-                         json={"input_path": up["path"], "kind": "nup"},
-                         timeout=60)
+    resp = _SESSION.post(
+        f"{base}/api/tasks",
+        json={"input_path": up["path"], "kind": "nup", "frame": args.frame},
+        timeout=60)
     if resp.status_code != 200:
         print(f"[失败] 建任务 HTTP {resp.status_code}: {resp.text[:300]}")
         return 1
@@ -88,7 +92,16 @@ def main() -> int:
     if (params.get("cols"), params.get("rows")) != (2, 3):
         print(f"[失败] params.cols/rows 应为 2/3，实际 {params}")
         return 1
-    want_pdf = f"{pdf.stem}_nup6.pdf"
+    if bool(params.get("frame")) != bool(args.frame):
+        print(f"[失败] params.frame 应为 {args.frame}，实际 {params.get('frame')}")
+        return 1
+    if bool(res.get("frame")) != bool(args.frame):
+        print(f"[失败] result.frame 应为 {args.frame}，实际 {res.get('frame')}")
+        return 1
+    # 产物名跟随服务端实际 input（inbox 防重名会给文件加数字前缀，
+    # 不能用本地文件名推断）
+    input_name = fin.get("input_name") or task.get("input_name") or pdf.name
+    want_pdf = f"{Path(input_name).stem}_nup6.pdf"
     if res.get("pdf") != want_pdf:
         print(f"[失败] result.pdf 应为 {want_pdf}，实际 {res.get('pdf')}")
         return 1

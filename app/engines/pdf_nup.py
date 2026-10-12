@@ -4,7 +4,8 @@
 仓库的 工具/pdf_nup.py（位置见 config.nup_script，用仓库根 .venv，pymupdf）：
 
     源 PDF → 每 6 页一组拼到一张 A4 竖版（2 列 × 3 行、行优先、等比居中、
-    不旋转）→ job_dir/<stem>_nup6.pdf
+    不旋转）→ job_dir/<stem>_nup6.pdf；frame=True 时给每个已填内容的
+    格子描细黑框（默认不加）。
 
 进度：解析 stdout 锚点（"[nup] 打开…"/"[i/M] 拼装…"/"[nup] 完成…"）
 映射 6..88；取消：逐行检查并 taskkill 杀进程树。纯 CPU 秒级任务，小文件
@@ -52,9 +53,11 @@ class PdfNupCancelled(RuntimeError):
     """用户取消了六页缩印任务。"""
 
 
-def impose_to_dir(input_pdf, job_dir, *, progress_cb=None, cancel_check=None) -> dict:
+def impose_to_dir(input_pdf, job_dir, *, frame: bool = False,
+                  progress_cb=None, cancel_check=None) -> dict:
     """PDF → job_dir/<stem>_nup6.pdf；返回产物汇总 dict。
 
+    frame=True 时给每个已填内容的格子描细黑框（默认不加）。
     progress_cb(percent, stage) 报告进度（0..100，本引擎内部刻度，
     由调用方映射到任务总进度）；cancel_check() 返回 True 时抛 PdfNupCancelled。
     """
@@ -75,6 +78,8 @@ def impose_to_dir(input_pdf, job_dir, *, progress_cb=None, cancel_check=None) ->
     # -u 无缓冲：工具自身不 flush，管道下不加 -u 进度会在结尾一次性涌出
     cmd = [py, "-u", str(script), str(input_pdf), "--out-dir", str(job_dir),
            "--cols", str(COLS), "--rows", str(ROWS), "--order", ORDER]
+    if frame:
+        cmd.append("--frame")
     env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
     kwargs: dict = {}
     if os.name == "nt":
@@ -133,6 +138,7 @@ def impose_to_dir(input_pdf, job_dir, *, progress_cb=None, cancel_check=None) ->
     _report(progress_cb, PROGRESS_CAP,
             f"缩印完成（{pages} 页 → {sheets} 面，{elapsed:.0f}s）")
     return {"pdf": out_pdf.name, "pages": pages, "sheets": sheets,
+            "frame": bool(frame),
             "elapsed_s": elapsed, "tool_elapsed_s": tool_elapsed}
 
 
