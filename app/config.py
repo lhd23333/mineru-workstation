@@ -94,6 +94,15 @@ def epub_to_tex_script() -> Path | None:
     return script if script.is_file() else None
 
 
+def nup_script() -> Path | None:
+    """六页缩印工具入口（工具/pdf_nup.py）；仓库无效时 None。"""
+    root = scan2tex_dir()
+    if root is None:
+        return None
+    script = root / "工具" / "pdf_nup.py"
+    return script if script.is_file() else None
+
+
 def photo_scan_python() -> str | None:
     """photo2scan 专用解释器（扫描化实验 .venv：cv2 + rapidocr + pymupdf）。
 

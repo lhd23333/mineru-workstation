@@ -16,9 +16,10 @@
          title="all = 全部页面；也可写 1-5,8 指定范围">
   <span class="options-label">输出</span>
   <select id="output-select" class="input"
-          title="Markdown 解析：导出图文 Markdown；电子书 TeX 重排：LaTeX 排版并编译成书；EPUB → TeX/PDF：EPUB 电子书直排（待提交列表含 .epub 时自动切换）">
+          title="Markdown 解析：导出图文 Markdown；电子书 TeX 重排：LaTeX 排版并编译成书；六页缩印：横板课件缩印为 A4 每面 2 列 × 3 行（行优先）；EPUB → TeX/PDF：EPUB 电子书直排（待提交列表含 .epub 时自动切换）">
     <option value="parse" selected>Markdown 解析</option>
     <option value="tex">电子书 TeX 重排</option>
+    <option value="nup">六页缩印（横板课件）</option>
     <option value="epub" id="output-epub-opt" hidden>EPUB → TeX/PDF</option>
   </select>
   <span class="options-hint" id="submit-hint">先添加文件</span>

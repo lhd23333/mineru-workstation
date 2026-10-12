@@ -73,6 +73,7 @@
 
   function isTexOutput() { return outputSelect.value === 'tex'; }
   function isEpubOutput() { return outputSelect.value === 'epub'; }
+  function isNupOutput() { return outputSelect.value === 'nup'; }
 
   function hasEpubPending() {
     return pending.some(function (item) { return /\.epub$/i.test(item.name); });
@@ -99,13 +100,16 @@
   function updateHint() {
     const mode = outputSelect.value;
     const suffix = mode === 'tex' ? ' 个文件待 TeX 重排'
-      : (mode === 'epub' ? ' 个文件待 EPUB 转换' : ' 个文件待解析');
+      : (mode === 'epub' ? ' 个文件待 EPUB 转换'
+        : (mode === 'nup' ? ' 个文件待六页缩印' : ' 个文件待解析'));
     const emptyHint = mode === 'tex' ? '先添加 PDF 文件'
-      : (mode === 'epub' ? '先添加 EPUB 文件' : '先添加文件');
+      : (mode === 'epub' ? '先添加 EPUB 文件'
+        : (mode === 'nup' ? '先添加 PDF 文件（横板课件）' : '先添加文件'));
     submitHint.textContent = pending.length ? pending.length + suffix : emptyHint;
     if (btnSubmitText) {
       btnSubmitText.textContent = mode === 'tex' ? '开始重排'
-        : (mode === 'epub' ? '开始转换' : '开始解析');
+        : (mode === 'epub' ? '开始转换'
+          : (mode === 'nup' ? '开始缩印' : '开始解析'));
     }
   }
 
@@ -210,6 +214,7 @@
        自动解锁并弹回模式，不能影响本次提交的类型判定 */
     const tex = isTexOutput();
     const epub = isEpubOutput();
+    const nup = isNupOutput();
     const base = { tier: tier, pages: pages };
     if (tex) {
       base.kind = 'tex';
@@ -223,6 +228,8 @@
       base.kind = 'epub';
       base.title = epubTitleInput.value.trim();
       base.author = epubAuthorInput.value.trim();
+    } else if (nup) {
+      base.kind = 'nup';
     }
     btnSubmit.disabled = true;
     let ok = 0;
@@ -233,6 +240,10 @@
       }
       if (epub && !/\.epub$/i.test(item.name)) {
         WS.toast('跳过 ' + item.name + '：EPUB 转换仅支持 .epub 文件', 'err');
+        continue;
+      }
+      if (nup && !/\.pdf$/i.test(item.name)) {
+        WS.toast('跳过 ' + item.name + '：六页缩印仅支持 PDF', 'err');
         continue;
       }
       try {
@@ -248,7 +259,8 @@
     btnSubmit.disabled = pending.length === 0;
     if (ok) {
       const what = tex ? ' 个 TeX 重排任务'
-        : (epub ? ' 个 EPUB 转换任务' : ' 个解析任务');
+        : (epub ? ' 个 EPUB 转换任务'
+          : (nup ? ' 个六页缩印任务' : ' 个解析任务'));
       WS.toast('已提交 ' + ok + what, 'ok');
     }
     if (window.WSTasks) window.WSTasks.refresh();

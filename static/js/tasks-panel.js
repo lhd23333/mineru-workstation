@@ -22,13 +22,17 @@
     ].join('|');
   }
 
-  /* 档位列：解析任务显示档位；TeX 重排显示模式（整体 / 逐页）；EPUB 转换无档位 */
+  /* 档位列：解析任务显示档位；TeX 重排显示模式（整体 / 逐页）；EPUB 转换无档位；
+     六页缩印显示 2×3 版式 */
   function kindLabel(task) {
     const params = task.params || {};
     if (task.kind === 'tex') {
       return params.mode === 'perpage' ? 'TeX·逐页' : 'TeX·整体';
     }
     if (task.kind === 'epub') return 'EPUB 转换';
+    if (task.kind === 'nup') {
+      return (params.cols || 2) + '×' + (params.rows || 3) + ' 缩印';
+    }
     return params.tier || (task.result || {}).tier || '—';
   }
 
@@ -97,27 +101,29 @@
       act.appendChild(cancel);
     } else if (group === 'done') {
       const r = task.result || {};
-      /* tex / epub 均产出 book.tex + book.pdf，共用同一组按钮（zip 仅逐页重排） */
+      /* tex / epub 均产出 book.tex + book.pdf，共用同一组按钮（zip 仅逐页重排）；
+         六页缩印产出单个 PDF，复用「预览 / 下载 PDF」按钮但不带源码包按钮 */
       const isBook = task.kind === 'tex' || task.kind === 'epub';
+      const hasPdf = isBook || task.kind === 'nup';
       const perpage = task.kind === 'tex' &&
         (r.mode === 'perpage' || (task.params || {}).mode === 'perpage');
       tr.appendChild(td('cell-mono', r.elapsed_s != null ? r.elapsed_s + ' s' : '—'));
-      tr.appendChild(td('cell-mono', isBook
+      tr.appendChild(td('cell-mono', hasPdf
         ? (r.pages != null ? r.pages + ' 页' : '—')
         : ((r.image_count || 0) + ' 张')));
 
-      const preview = WS.iconButton('i-eye', isBook ? '预览 PDF（新窗口）' : '预览 Markdown');
+      const preview = WS.iconButton('i-eye', hasPdf ? '预览 PDF（新窗口）' : '预览 Markdown');
       preview.addEventListener('click', function () {
-        if (isBook && r.pdf) {
+        if (hasPdf && r.pdf) {
           window.open('/api/tasks/' + task.id + '/file/' + r.pdf, '_blank');
         } else if (window.WSPreview) {
           window.WSPreview.open(task.id, task.input_name);
         }
       });
-      const download = WS.iconButton('i-download', isBook ? '下载 PDF' : '下载 Markdown');
+      const download = WS.iconButton('i-download', hasPdf ? '下载 PDF' : '下载 Markdown');
       download.addEventListener('click', function () {
         window.location.href = '/api/tasks/' + task.id + '/download'
-          + (isBook ? '?artifact=pdf' : '');
+          + (hasPdf ? '?artifact=pdf' : '');
       });
       const folder = WS.iconButton('i-folder', '打开产物文件夹');
       folder.addEventListener('click', function () { revealTask(task); });
@@ -137,8 +143,9 @@
     } else {
       const reason = task.error ? shortError(task.error)
         : (task.status === 'cancelled'
-            ? (task.kind === 'epub' ? '已取消'
-                                    : '已终止（服务端可能仍在解析，重试可命中缓存）')
+            ? ((task.kind === 'epub' || task.kind === 'nup')
+                ? '已取消'
+                : '已终止（服务端可能仍在解析，重试可命中缓存）')
             : '已中断（重启前未完成，可重试）');
       tr.appendChild(td('cell-err', reason, task.error || reason));
 

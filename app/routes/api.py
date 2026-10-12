@@ -33,7 +33,7 @@ class CreateTaskPayload(BaseModel):
     tier: str | None = None
     pages: str | None = None
     kind: str | None = None        # parse（默认，Markdown 解析）| tex（电子书 TeX 重排）
-                                   # | epub（EPUB → TeX/PDF）
+                                   # | epub（EPUB → TeX/PDF）| nup（六页缩印）
     tex_mode: str | None = None    # tex 任务：book（整体重排，默认）| perpage（逐页重排）
     toc_columns: int | None = None  # tex 任务：目录栏数 1=单栏（默认）/ 2=双栏
     title: str | None = None       # tex / epub 任务：书名（可选，默认取文件名 / EPUB 元数据）
@@ -87,6 +87,17 @@ def _validate_tex_params(payload: CreateTaskPayload, input_path: Path) -> dict:
     return {"mode": tex_mode, "toc_columns": toc_columns, "title": title,
             "author": author, "cover_path": cover_path,
             "photo_scan": bool(payload.photo_scan)}
+
+
+def _validate_nup_params(input_path: Path) -> dict:
+    """校验 nup（六页缩印）任务参数并归一化。返回写入 params 的 dict。
+
+    缩印无用户参数（固定 2 列 × 3 行、行优先）；cols/rows 落档仅为任务
+    列表可读与将来留口。
+    """
+    if input_path.suffix.lower() != ".pdf":
+        raise HTTPException(400, "六页缩印仅支持 PDF 文件")
+    return {"cols": 2, "rows": 3}
 
 
 def _validate_epub_params(payload: CreateTaskPayload, input_path: Path) -> dict:
@@ -157,11 +168,14 @@ def create_task(payload: CreateTaskPayload):
         raise HTTPException(400, f"文件不存在：{input_path.name}")
 
     kind = (payload.kind or "parse").strip().lower()
-    if kind not in ("parse", "tex", "epub"):
+    if kind not in ("parse", "tex", "epub", "nup"):
         raise HTTPException(400, f"未知任务类型：{kind}")
-    if kind == "epub":
+    if kind == "nup":
+        # 缩印线不经 MinerU 解析：不校验也不落 tier/pages
+        params: dict = _validate_nup_params(input_path)
+    elif kind == "epub":
         # EPUB 线不经 MinerU 解析：不校验也不落 tier/pages（params 仅书名/作者）
-        params: dict = _validate_epub_params(payload, input_path)
+        params = _validate_epub_params(payload, input_path)
     else:
         tier = (payload.tier or config.MINERU_DEFAULT_TIER).strip().lower()
         if tier not in config.TIERS:
@@ -284,6 +298,8 @@ def job_file(task_id: str, rel_path: str):
 @router.get("/tasks/{task_id}/download")
 def download_task(task_id: str, artifact: str = ""):
     task = _get_or_404(task_id)
+    if task.kind == "nup":
+        return _download_nup_artifact(task, artifact or "pdf")
     if task.kind in ("tex", "epub"):
         return _download_book_artifact(task, artifact or "pdf")
     md_path = Path(task.job_dir) / "result.md"
@@ -334,6 +350,22 @@ def _download_book_artifact(task, artifact: str):
         return FileResponse(zip_path, filename=f"{base}-perpage-src.zip",
                             media_type="application/zip")
     raise HTTPException(400, f"未知产物类型：{artifact}（可选 pdf / tex / zip）")
+
+
+def _download_nup_artifact(task, artifact: str):
+    """六页缩印产物下载：仅 pdf（result["pdf"] 记录产物文件名，回退扫目录）。"""
+    if artifact != "pdf":
+        raise HTTPException(400, f"未知产物类型：{artifact}（可选 pdf）")
+    job_dir = Path(task.job_dir)
+    fname = (task.result or {}).get("pdf") or ""
+    target = job_dir / fname if fname else None
+    if target is None or not target.is_file():
+        cands = sorted(job_dir.glob("*_nup*.pdf"))
+        if not cands:
+            raise HTTPException(404, "缩印产物缺失")
+        target = cands[-1]
+    return FileResponse(target, filename=target.name,
+                        media_type="application/pdf")
 
 
 # ---------- MinerU 服务 ----------
