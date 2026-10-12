@@ -4,8 +4,8 @@
 仓库的 工具/pdf_nup.py（位置见 config.nup_script，用仓库根 .venv，pymupdf）：
 
     源 PDF → 每 6 页一组拼到一张 A4 竖版（2 列 × 3 行、行优先、等比居中、
-    不旋转；行高贴合内容宽高比——行与行之间只留 3mm 间隙、内容块居中，
-    避免 16:9 课件在半页高的空格子里显得小而稀疏）→ job_dir/<stem>_nup6.pdf；
+    不旋转；等高网格版式〔用户决策 2026-10-12 回归〕，引擎另有 fit
+    贴内容版式保留为可选项）→ job_dir/<stem>_nup6.pdf；
     frame=True 时给每个已填内容的格子描细黑框（默认不加）。
 
 进度：解析 stdout 锚点（"[nup] 打开…"/"[i/M] 拼装…"/"[nup] 完成…"）
@@ -30,7 +30,7 @@ logger = logging.getLogger(__name__)
 # 六页一面：2 列 × 3 行、行优先（用户决策 2026-10-12：读序 1,2 / 3,4 / 5,6）
 COLS, ROWS = 2, 3
 ORDER = "row"
-LAYOUT = "fit"   # 行高贴合内容（16:9 时行距=3mm）；grid=等高网格（旧行为）
+LAYOUT = "grid"  # 等高网格（用户决策 2026-10-12 回归旧版式）；fit=行高贴合内容（引擎保留）
 
 # 进度分段（顶层上限 PROGRESS_CAP=88，done 由执行器置 100）
 _P_START = 6                    # 启动

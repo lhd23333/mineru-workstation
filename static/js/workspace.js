@@ -177,6 +177,17 @@
     syncOutputMode();
   });
 
+  /* 六页缩印「黑框」为常驻选项：勾选状态记入 localStorage（桌面版
+     private_mode=False 已持久化），下次打开自动沿用；不可用时静默默认不勾 */
+  try {
+    nupFrameCheck.checked = localStorage.getItem('ws.nupFrame') === '1';
+  } catch (err) { /* localStorage 不可用：保持默认不勾 */ }
+  nupFrameCheck.addEventListener('change', function () {
+    try {
+      localStorage.setItem('ws.nupFrame', nupFrameCheck.checked ? '1' : '0');
+    } catch (err) { /* 忽略写入失败 */ }
+  });
+
   /* 封面图：即时上传到 inbox，提交时把路径带给任务（后端校验归属与格式） */
   btnCover.addEventListener('click', function () { coverInput.click(); });
   coverInput.addEventListener('change', async function () {
