@@ -60,9 +60,13 @@ _PARSE_LOCK = threading.Lock()
 
 logger = logging.getLogger(__name__)
 
-# 解析阶段的"预期时长"（秒）：用于把等待时间映射成渐近进度条。实测 ~6.7s/页，
-# 240s 是中位数文档的粗略预期；只影响进度条观感，不影响正确性。
-_PARSE_EXPECTED_S = 240.0
+# 解析阶段的"预期时长"（秒）：用于把等待时间映射成渐近进度条。
+# standard 实测（2026-10-17，919 页 / 15 个 64 页窗口 / 每窗口 ≈186s）：≈3.0s/页；
+# flash 实测 10 页推理 8~11s，加准备开销取 0.8s/页；advanced 无实测，按
+# standard × 1.6 保守估计 [推测]。只影响进度条观感，不影响正确性。
+_PARSE_EXPECTED_S = 240.0  # 页数未知时的兜底（≈ 中位数文档）
+_TIER_S_PER_PAGE = {"flash": 0.8, "standard": 3.0, "advanced": 4.8}
+_TIER_BASE_S = {"flash": 15.0, "standard": 30.0, "advanced": 45.0}
 
 
 class MineruLocalError(RuntimeError):
@@ -83,11 +87,53 @@ def _check_cancel(cancel_check) -> None:
         raise MineruCancelled("任务已取消")
 
 
-def _ease(elapsed: float, expected: float, lo: int, hi: int) -> int:
-    """已用时间 -> [lo, hi] 的渐近进度：先快后慢，永不越界。"""
+def _ease(elapsed: float, expected: float, lo: int, hi: int, *,
+          creep: bool = False) -> int:
+    """已用时间 -> [lo, hi] 的渐近进度：先快后慢，永不越界。
+
+    creep=True 时（解析等待阶段），渐近目标留 2 个百分点给超期段：超过
+    expected 后每 2 分钟再 +1%，封顶 hi-1。长任务（如 919 页全本解析）
+    不会在估算上限处彻底冻结，用户能区分"慢"与"死"。
+    """
     ratio = min(1.0, max(0.0, elapsed) / max(1.0, expected))
-    eased = 1.0 - (1.0 - ratio) ** 2
-    return min(hi, lo + int((hi - lo) * eased))
+    target = hi - 2 if creep else hi
+    value = lo + (target - lo) * (1.0 - (1.0 - ratio) ** 2)
+    if creep and elapsed > expected:
+        value = min(hi - 1, target + (elapsed - expected) / 120.0)
+    return max(lo, min(hi, int(value)))
+
+
+def _parse_page_count(page_range) -> int | None:
+    """从 doclib 的 page_range（如 "1-919"、"1-10,20-30"）解析页数。
+
+    无法解析（如 "all"）时返回 None，由调用方回退到默认预期。
+    """
+    if not page_range:
+        return None
+    total = 0
+    for part in str(page_range).split(","):
+        part = part.strip()
+        match = re.fullmatch(r"(\d+)\s*-\s*(\d+)", part)
+        if match:
+            lo, hi = int(match.group(1)), int(match.group(2))
+            if lo >= 1 and hi >= lo:
+                total += hi - lo + 1
+            continue
+        if part.isdigit():
+            total += 1
+            continue
+        return None
+    return total or None
+
+
+def _estimate_parse_seconds(pages: int | None, tier: str) -> float:
+    """按页数与档位估算解析耗时（秒）；页数未知时用兜底值。"""
+    if not pages or pages <= 0:
+        return _PARSE_EXPECTED_S
+    tier = (tier or "standard").strip().lower()
+    per_page = _TIER_S_PER_PAGE.get(tier, _TIER_S_PER_PAGE["standard"])
+    base = _TIER_BASE_S.get(tier, _TIER_BASE_S["standard"])
+    return base + per_page * pages
 
 
 def probe_server(base_url: str | None = None, timeout: float = 1.5) -> dict:
@@ -296,6 +342,8 @@ class MineruLocalClient:
         deadline = time.time() + max(30.0, float(poll_timeout))
         started = time.time()
         id_set = set(ids)
+        expected_s = _PARSE_EXPECTED_S
+        pages: int | None = None
         while True:
             _check_cancel(cancel_check)
             # doclib 的 GET /parses 会忽略 ids 参数（返回全表窗口）——必须用
@@ -305,6 +353,14 @@ class MineruLocalClient:
             })
             mine = [p for p in (info.get("parses") or [])
                     if p.get("id") in id_set]
+            # 首次拿到记录后按实际 page_range 校准耗时预期（提交前不知道页数；
+            # doclib 记录里的 page_range 是本次实际解析范围，最可靠）
+            if pages is None:
+                for p in mine:
+                    pages = _parse_page_count(p.get("page_range"))
+                    if pages:
+                        expected_s = _estimate_parse_seconds(pages, self.tier)
+                        break
             failed = [p for p in mine if p.get("status") == "failed"]
             if failed:
                 p = failed[0]
@@ -317,9 +373,18 @@ class MineruLocalClient:
                 _report(progress_cb, _P_PARSE_MAX, "解析完成")
                 return sha
             elapsed = time.time() - started
+            remaining = expected_s - elapsed
+            page_hint = f"，{pages} 页" if pages else ""
+            if remaining > 0:
+                stage = (f"解析中（已等待 {int(elapsed)}s{page_hint}，"
+                         f"预计还需约 {max(1, int(remaining // 60))} 分钟）")
+            else:
+                stage = (f"解析中（已等待 {int(elapsed)}s{page_hint}，"
+                         "超过预估，仍在处理）")
             _report(progress_cb,
-                    _ease(elapsed, _PARSE_EXPECTED_S, _P_SUBMIT, _P_PARSE_MAX),
-                    f"解析中（已等待 {int(elapsed)}s）")
+                    _ease(elapsed, expected_s, _P_SUBMIT, _P_PARSE_MAX,
+                          creep=True),
+                    stage)
             if time.time() > deadline:
                 raise MineruLocalError(
                     f"等待本地 MinerU 解析超时（{int(poll_timeout)}s，任务 {ids}）。"
