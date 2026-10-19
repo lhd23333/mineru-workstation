@@ -115,6 +115,8 @@ def _execute(task_id: str) -> None:
             result = pdf_nup.impose_to_dir(
                 task.input_path,
                 task.job_dir,
+                per_sheet=int(task.params.get(
+                    "per_sheet", pdf_nup.DEFAULT_PER_SHEET)),
                 frame=bool(task.params.get("frame", False)),
                 progress_cb=progress_cb,
                 cancel_check=cancel_check,

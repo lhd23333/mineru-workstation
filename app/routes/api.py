@@ -19,7 +19,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
 from .. import config, queue_runner, store
-from ..engines import mineru_local
+from ..engines import mineru_local, pdf_nup
 from ..models import ACTIVE_STATUSES, STATUS_DONE, STOPPED_STATUSES
 
 router = APIRouter(prefix="/api")
@@ -33,7 +33,7 @@ class CreateTaskPayload(BaseModel):
     tier: str | None = None
     pages: str | None = None
     kind: str | None = None        # parse（默认，Markdown 解析）| tex（电子书 TeX 重排）
-                                   # | epub（EPUB → TeX/PDF）| nup（六页缩印）
+                                   # | epub（EPUB → TeX/PDF）| nup（缩印）
     tex_mode: str | None = None    # tex 任务：book（整体重排，默认）| perpage（逐页重排）
     toc_columns: int | None = None  # tex 任务：目录栏数 1=单栏（默认）/ 2=双栏
     title: str | None = None       # tex / epub 任务：书名（可选，默认取文件名 / EPUB 元数据）
@@ -41,6 +41,7 @@ class CreateTaskPayload(BaseModel):
     cover_path: str | None = None  # tex 任务：封面图（须为上传目录内的图片，可选）
     photo_scan: bool | None = None  # tex 任务：启用黑白扫描化预处理（仅 PDF，可选）
     frame: bool | None = None       # nup 任务：给每个小格描细黑框（可选，默认不加）
+    per_sheet: int | None = None    # nup 任务：每面页数 2 / 4 / 6（可选，默认 6）
 
 
 class ServerActionPayload(BaseModel):
@@ -91,14 +92,22 @@ def _validate_tex_params(payload: CreateTaskPayload, input_path: Path) -> dict:
 
 
 def _validate_nup_params(payload: CreateTaskPayload, input_path: Path) -> dict:
-    """校验 nup（六页缩印）任务参数并归一化。返回写入 params 的 dict。
+    """校验 nup（缩印）任务参数并归一化。返回写入 params 的 dict。
 
-    版式固定 2 列 × 3 行、行优先；frame=给每格描细黑框（界面勾选，
-    默认不加）。cols/rows/frame 落档供任务列表与将来留口。
+    per_sheet=每面页数 2 / 4 / 6（默认 6）：2 → 1 列 × 2 行，4 → 2×2，
+    6 → 2×3，均行优先；frame=给每格描细黑框（界面勾选，默认不加）。
+    per_sheet/cols/rows/frame 落档供任务列表与将来留口。
     """
     if input_path.suffix.lower() != ".pdf":
-        raise HTTPException(400, "六页缩印仅支持 PDF 文件")
-    return {"cols": 2, "rows": 3, "frame": bool(payload.frame)}
+        raise HTTPException(400, "缩印仅支持 PDF 文件")
+    per_sheet = (pdf_nup.DEFAULT_PER_SHEET if payload.per_sheet is None
+                 else int(payload.per_sheet))
+    if per_sheet not in pdf_nup.LAYOUTS:
+        raise HTTPException(
+            400, f"不支持的每面页数：{per_sheet}（可选 2 / 4 / 6）")
+    cols, rows = pdf_nup.LAYOUTS[per_sheet]
+    return {"per_sheet": per_sheet, "cols": cols, "rows": rows,
+            "frame": bool(payload.frame)}
 
 
 def _validate_epub_params(payload: CreateTaskPayload, input_path: Path) -> dict:
@@ -354,7 +363,7 @@ def _download_book_artifact(task, artifact: str):
 
 
 def _download_nup_artifact(task, artifact: str):
-    """六页缩印产物下载：仅 pdf（result["pdf"] 记录产物文件名，回退扫目录）。"""
+    """缩印产物下载：仅 pdf（result["pdf"] 记录产物文件名，回退扫目录）。"""
     if artifact != "pdf":
         raise HTTPException(400, f"未知产物类型：{artifact}（可选 pdf）")
     job_dir = Path(task.job_dir)

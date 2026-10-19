@@ -23,7 +23,7 @@
   }
 
   /* 档位列：解析任务显示档位；TeX 重排显示模式（整体 / 逐页）；EPUB 转换无档位；
-     六页缩印显示 2×3 版式 */
+     缩印显示 cols×rows 版式（旧任务无 per_sheet 时按 2×3 兜底） */
   function kindLabel(task) {
     const params = task.params || {};
     if (task.kind === 'tex') {
@@ -102,7 +102,7 @@
     } else if (group === 'done') {
       const r = task.result || {};
       /* tex / epub 均产出 book.tex + book.pdf，共用同一组按钮（zip 仅逐页重排）；
-         六页缩印产出单个 PDF，复用「预览 / 下载 PDF」按钮但不带源码包按钮 */
+         缩印产出单个 PDF，复用「预览 / 下载 PDF」按钮但不带源码包按钮 */
       const isBook = task.kind === 'tex' || task.kind === 'epub';
       const hasPdf = isBook || task.kind === 'nup';
       const perpage = task.kind === 'tex' &&

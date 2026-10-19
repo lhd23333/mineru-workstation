@@ -95,7 +95,7 @@ def epub_to_tex_script() -> Path | None:
 
 
 def nup_script() -> Path | None:
-    """六页缩印工具入口（工具/pdf_nup.py）；仓库无效时 None。"""
+    """缩印工具入口（工具/pdf_nup.py）；仓库无效时 None。"""
     root = scan2tex_dir()
     if root is None:
         return None

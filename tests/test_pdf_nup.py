@@ -1,4 +1,4 @@
-"""六页缩印线单元测试：进度锚点 / 完成行解析 / API 参数校验 / 配置探测。
+"""缩印线单元测试：进度锚点 / 完成行解析 / 版式映射 / API 参数校验 / 配置探测。
 
 不启动服务、不跑缩印——只测纯函数与参数校验；端到端见 tools/e2e_nup.py。
 """
@@ -69,13 +69,35 @@ class TestFriendlyError:
         assert "something broke" in msg
 
 
+class TestLayouts:
+    """每面页数 → (列, 行) 映射（与 pdf_nup.py 工具的 --cols/--rows 对齐）。"""
+
+    def test_layout_table(self):
+        assert pdf_nup.LAYOUTS == {2: (1, 2), 4: (2, 2), 6: (2, 3)}
+        assert pdf_nup.DEFAULT_PER_SHEET == 6
+
+
 class TestValidateNupParams:
     def _payload(self, **kw):
         return CreateTaskPayload(input_path="x.pdf", kind="nup", **kw)
 
-    def test_pdf_ok_default_no_frame(self):
+    def test_pdf_ok_default_six_per_sheet_no_frame(self):
         assert _validate_nup_params(self._payload(), Path("x.pdf")) == {
-            "cols": 2, "rows": 3, "frame": False}
+            "per_sheet": 6, "cols": 2, "rows": 3, "frame": False}
+
+    def test_per_sheet_two_maps_1x2(self):
+        got = _validate_nup_params(self._payload(per_sheet=2), Path("x.pdf"))
+        assert (got["per_sheet"], got["cols"], got["rows"]) == (2, 1, 2)
+
+    def test_per_sheet_four_maps_2x2(self):
+        got = _validate_nup_params(self._payload(per_sheet=4), Path("x.pdf"))
+        assert (got["per_sheet"], got["cols"], got["rows"]) == (4, 2, 2)
+
+    def test_bad_per_sheet_400(self):
+        with pytest.raises(HTTPException) as ei:
+            _validate_nup_params(self._payload(per_sheet=3), Path("x.pdf"))
+        assert ei.value.status_code == 400
+        assert "2 / 4 / 6" in ei.value.detail
 
     def test_frame_true_passthrough(self):
         got = _validate_nup_params(self._payload(frame=True), Path("x.pdf"))

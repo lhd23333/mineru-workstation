@@ -22,6 +22,8 @@
   const epubTitleInput = document.getElementById('epub-title-input');
   const epubAuthorInput = document.getElementById('epub-author-input');
   const nupOptions = document.getElementById('nup-options');
+  const nupPerSheetSelect = document.getElementById('nup-per-sheet-select');
+  const nupLayoutHint = document.getElementById('nup-layout-hint');
   const coverInput = document.getElementById('cover-input');
   const btnCover = document.getElementById('btn-cover');
   const btnCoverClear = document.getElementById('btn-cover-clear');
@@ -74,9 +76,28 @@
 
   function isTexOutput() { return outputSelect.value === 'tex'; }
   function isEpubOutput() { return outputSelect.value === 'epub'; }
-  /* 六页缩印两档同级：nup = 无框；nup-frame = 加黑框（产物 _nup6_黑框.pdf） */
+  /* 缩印两档同级：nup = 无框；nup-frame = 加黑框（产物 _nupN_黑框.pdf）；
+     每面页数（2/4/6）在同级选项条里选 */
   function isNupOutput() { return outputSelect.value === 'nup' || outputSelect.value === 'nup-frame'; }
   function isNupFramed() { return outputSelect.value === 'nup-frame'; }
+
+  const NUP_LAYOUTS = {
+    2: '1 列 × 2 行（上下）',
+    4: '2 列 × 2 行',
+    6: '2 列 × 3 行'
+  };
+
+  function nupPerSheet() {
+    return parseInt(nupPerSheetSelect.value, 10) || 6;
+  }
+
+  function updateNupHint() {
+    if (!nupPerSheetSelect || !nupLayoutHint) return;
+    const per = nupPerSheet();
+    nupLayoutHint.textContent = 'A4 竖版 · ' + (NUP_LAYOUTS[per] || '') +
+      ' · 行优先 · 等比居中不旋转 · 「加黑框」给每格描细黑线，便于看清边界与裁剪' +
+      ' · 产物名：无框 _nup' + per + '.pdf / 黑框 _nup' + per + '_黑框.pdf';
+  }
 
   function hasEpubPending() {
     return pending.some(function (item) { return /\.epub$/i.test(item.name); });
@@ -98,6 +119,7 @@
     texOptions.classList.toggle('hidden', !isTexOutput());
     epubOptions.classList.toggle('hidden', !isEpubOutput());
     nupOptions.classList.toggle('hidden', !isNupOutput());
+    updateNupHint();
     updateHint();
   }
 
@@ -106,7 +128,7 @@
     const nup = isNupOutput();
     const suffix = mode === 'tex' ? ' 个文件待 TeX 重排'
       : (mode === 'epub' ? ' 个文件待 EPUB 转换'
-        : (nup ? ' 个文件待六页缩印' : ' 个文件待解析'));
+        : (nup ? ' 个文件待缩印' : ' 个文件待解析'));
     const emptyHint = mode === 'tex' ? '先添加 PDF 文件'
       : (mode === 'epub' ? '先添加 EPUB 文件'
         : (nup ? '先添加 PDF 文件（横板课件）' : '先添加文件'));
@@ -178,6 +200,7 @@
   outputSelect.addEventListener('change', function () {
     syncOutputMode();
   });
+  nupPerSheetSelect.addEventListener('change', updateNupHint);
 
   /* 封面图：即时上传到 inbox，提交时把路径带给任务（后端校验归属与格式） */
   btnCover.addEventListener('click', function () { coverInput.click(); });
@@ -221,6 +244,7 @@
     const epub = isEpubOutput();
     const nup = isNupOutput();
     const nupFramed = isNupFramed();
+    const nupPer = nupPerSheet();
     const base = { tier: tier, pages: pages };
     if (tex) {
       base.kind = 'tex';
@@ -236,7 +260,8 @@
       base.author = epubAuthorInput.value.trim();
     } else if (nup) {
       base.kind = 'nup';
-      base.frame = nupFramed;   // 「六页缩印 · 加黑框」模式（同级下拉项）
+      base.frame = nupFramed;   // 「缩印 · 加黑框」模式（同级下拉项）
+      base.per_sheet = nupPer;  // 每面页数 2 / 4 / 6（选项条下拉）
     }
     btnSubmit.disabled = true;
     let ok = 0;
@@ -250,7 +275,7 @@
         continue;
       }
       if (nup && !/\.pdf$/i.test(item.name)) {
-        WS.toast('跳过 ' + item.name + '：六页缩印仅支持 PDF', 'err');
+        WS.toast('跳过 ' + item.name + '：缩印仅支持 PDF', 'err');
         continue;
       }
       try {
@@ -267,7 +292,7 @@
     if (ok) {
       const what = tex ? ' 个 TeX 重排任务'
         : (epub ? ' 个 EPUB 转换任务'
-          : (nup ? ' 个六页缩印任务' : ' 个解析任务'));
+          : (nup ? ' 个缩印任务' : ' 个解析任务'));
       WS.toast('已提交 ' + ok + what, 'ok');
     }
     if (window.WSTasks) window.WSTasks.refresh();

@@ -16,11 +16,11 @@
          title="all = 全部页面；也可写 1-5,8 指定范围">
   <span class="options-label">输出</span>
   <select id="output-select" class="input"
-          title="Markdown 解析：导出图文 Markdown；电子书 TeX 重排：LaTeX 排版并编译成书；六页缩印：横板课件缩印为 A4 每面 2 列 × 3 行（行优先），加黑框版给每格描细黑线；EPUB → TeX/PDF：EPUB 电子书直排（待提交列表含 .epub 时自动切换）">
+          title="Markdown 解析：导出图文 Markdown；电子书 TeX 重排：LaTeX 排版并编译成书；缩印：横板课件缩印为 A4 每面 2/4/6 页（行优先），加黑框版给每格描细黑线；EPUB → TeX/PDF：EPUB 电子书直排（待提交列表含 .epub 时自动切换）">
     <option value="parse" selected>Markdown 解析</option>
     <option value="tex">电子书 TeX 重排</option>
-    <option value="nup">六页缩印（横板课件）</option>
-    <option value="nup-frame">六页缩印 · 加黑框（横板课件）</option>
+    <option value="nup">缩印（横板课件）</option>
+    <option value="nup-frame">缩印 · 加黑框（横板课件）</option>
     <option value="epub" id="output-epub-opt" hidden>EPUB → TeX/PDF</option>
   </select>
   <span class="options-hint" id="submit-hint">先添加文件</span>
@@ -70,7 +70,14 @@
 </div>
 
 <div class="options-bar hidden" id="nup-options">
-  <span class="options-hint">A4 竖版 · 每面 2 列 × 3 行 · 行优先（1,2 / 3,4 / 5,6） · 「加黑框」给每格描细黑线，便于看清边界与裁剪 · 产物名：无框 _nup6.pdf / 黑框 _nup6_黑框.pdf</span>
+  <span class="options-label">每面页数</span>
+  <select id="nup-per-sheet-select" class="input"
+          title="一页放几张：2 页 = 上下两张（1×2）；4 页 = 2×2；6 页 = 2×3">
+    <option value="2">2 页（1×2，上下）</option>
+    <option value="4">4 页（2×2）</option>
+    <option value="6" selected>6 页（2×3）</option>
+  </select>
+  <span class="options-hint" id="nup-layout-hint">A4 竖版 · 行优先 · 等比居中不旋转 · 「加黑框」给每格描细黑线，便于看清边界与裁剪 · 产物名：无框 _nup6.pdf / 黑框 _nup6_黑框.pdf</span>
 </div>
 
 <main class="content">
