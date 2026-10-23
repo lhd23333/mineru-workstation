@@ -218,7 +218,8 @@ def create_task(payload: CreateTaskPayload):
 def tasks_status(all: int = 0):
     limit = 1000 if all else 50
     groups: dict[str, list] = {"active": [], "done": [], "stopped": []}
-    for task in store.list_tasks(limit=limit):
+    # 截图任务（kind=shot）有自己的历史面板，不混进文件任务列表
+    for task in store.list_tasks(limit=limit, exclude_kind="shot"):
         item = task.to_dict()
         if task.status in ACTIVE_STATUSES:
             groups["active"].append(item)

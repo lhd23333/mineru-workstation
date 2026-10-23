@@ -1,0 +1,73 @@
+{% extends "base.html" %}
+
+{% block title %}截图转代码 · MinerU 文件工作站{% endblock %}
+
+{% block content %}
+<main class="shot-layout">
+  <aside class="shot-side">
+    <section class="paste-zone" id="paste-zone" tabindex="0"
+             title="点击聚焦后按 Ctrl+V 粘贴截图">
+      <svg class="icon paste-icon"><use href="#i-image"/></svg>
+      <div class="paste-title">点击此处，Ctrl+V 粘贴截图</div>
+      <div class="paste-hint">PNG / JPG / WebP · 自动转 Markdown，可选 LaTeX</div>
+    </section>
+
+    <div class="shot-history-head">
+      历史转换 <span class="count" id="history-count">0</span>
+      <span class="spacer"></span>
+      <span class="shot-history-note">最新在上</span>
+    </div>
+    <div class="shot-history" id="shot-history"></div>
+    <p class="empty" id="history-empty">粘贴第一张截图开始</p>
+  </aside>
+
+  <section class="shot-detail is-empty" id="shot-detail">
+    <header class="shot-detail-head">
+      <span class="dot dot-unknown" id="detail-dot"></span>
+      <span class="shot-detail-time" id="detail-time">—</span>
+      <span class="shot-detail-status" id="detail-status"></span>
+      <span class="spacer"></span>
+      <div class="shot-actions" id="detail-actions"></div>
+    </header>
+
+    <div class="shot-body">
+      <figure class="shot-image-wrap">
+        <img class="shot-image" id="detail-image" alt="原始截图"
+             title="点击放大（滚轮缩放、拖拽平移、双击复位）">
+        <figcaption class="shot-image-caption" id="detail-image-caption"></figcaption>
+      </figure>
+      <div class="shot-code-wrap">
+        <div class="shot-tabs" id="shot-tabs" role="tablist">
+          <button type="button" class="shot-tab is-active" data-lang="md"
+                  role="tab" aria-selected="true">MD</button>
+          <button type="button" class="shot-tab" data-lang="tex"
+                  role="tab" aria-selected="false">TeX</button>
+          <span class="spacer"></span>
+          <span class="shot-code-hint" id="code-hint"></span>
+        </div>
+        <pre class="shot-code" id="shot-code"></pre>
+      </div>
+    </div>
+
+    <p class="empty" id="detail-empty">从左侧选择一条记录，或直接粘贴截图</p>
+  </section>
+</main>
+
+<!-- 原图放大查看：滚轮缩放 / 拖拽平移 / 双击复位 / Esc 关闭 -->
+<div class="image-viewer hidden" id="image-viewer">
+  <div class="image-viewer-bar">
+    <span class="image-viewer-zoom" id="viewer-zoom">100%</span>
+    <button type="button" class="icon-btn" id="viewer-out" title="缩小" aria-label="缩小">−</button>
+    <button type="button" class="icon-btn" id="viewer-in" title="放大" aria-label="放大">＋</button>
+    <button type="button" class="btn" id="viewer-reset" title="复位（双击图片同样复位）">复位</button>
+    <button type="button" class="icon-btn" id="viewer-close" title="关闭（Esc）" aria-label="关闭">
+      <svg class="icon"><use href="#i-x"/></svg>
+    </button>
+  </div>
+  <img class="image-viewer-img" id="viewer-image" alt="放大查看" draggable="false">
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script src="/static/js/shot.js"></script>
+{% endblock %}

@@ -55,6 +55,26 @@ def test_list_tasks_newest_first(isolated):
     tasks = store.list_tasks()
     ids = [t.id for t in tasks]
     assert set(ids) == {first.id, second.id}
+    # 同秒创建时按 rowid 兜底：后插入的排前面
+    assert ids == [second.id, first.id]
+
+
+def test_list_tasks_filters_by_kind(isolated):
+    shot = _create(input_name="shot.png", kind="shot")
+    parse = _create(input_name="paper.pdf")
+    assert [t.id for t in store.list_tasks(kind="shot")] == [shot.id]
+    assert [t.id for t in store.list_tasks(exclude_kind="shot")] == [parse.id]
+    with pytest.raises(ValueError):
+        store.list_tasks(kind="shot", exclude_kind="parse")
+
+
+def test_list_tasks_filter_before_limit(isolated):
+    """截图记录很多时，先取窗口再过滤会把文件任务挤出列表（回归用例）。"""
+    parse = _create(input_name="paper.pdf")
+    for i in range(3):
+        _create(input_name=f"shot{i}.png", kind="shot")
+    tasks = store.list_tasks(limit=1, exclude_kind="shot")
+    assert [t.id for t in tasks] == [parse.id]
 
 
 def test_update_fields_and_result_json(isolated):

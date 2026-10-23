@@ -294,7 +294,151 @@
   .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--border-strong); }
   .dot-ok { background: var(--ok); }
   .dot-err { background: var(--err); }
+  .dot-run { background: var(--accent); }
   .dot-unknown { background: var(--border-strong); }
+
+  /* ---------- 顶部导航（文件转换 / 截图转代码） ---------- */
+  .nav-tabs {
+    display: inline-flex; align-items: stretch; height: 28px;
+    border: 1px solid var(--border-strong); border-radius: var(--radius);
+    overflow: hidden;
+  }
+  .nav-tab {
+    display: inline-flex; align-items: center; padding: 0 12px;
+    color: var(--text-dim); text-decoration: none; font-size: 12.5px;
+    border-left: 1px solid var(--border);
+    transition: background .1s, color .1s;
+  }
+  .nav-tab:first-child { border-left: none; }
+  .nav-tab:hover { background: var(--hover); color: var(--text); }
+  .nav-tab.is-active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+
+  /* ---------- 截图转代码 ---------- */
+  .shot-layout { flex: 1; min-height: 0; display: flex; }
+
+  .shot-side {
+    flex: none; width: 300px; min-height: 0;
+    display: flex; flex-direction: column;
+    border-right: 1px solid var(--border);
+    background: var(--panel);
+  }
+  .paste-zone {
+    flex: none; margin: 12px; padding: 20px 14px;
+    border: 2px dashed var(--border-strong); border-radius: var(--radius-lg);
+    text-align: center; color: var(--text-dim); cursor: pointer;
+    transition: border-color .12s, background .12s, color .12s;
+  }
+  .paste-zone:hover, .paste-zone:focus-visible {
+    border-color: var(--accent); background: var(--accent-soft);
+    color: var(--accent); outline: none;
+  }
+  .paste-icon { width: 28px; height: 28px; stroke-width: 1.6; }
+  .paste-title { margin-top: 8px; font-weight: 600; font-size: 12.5px; }
+  .paste-hint { margin-top: 4px; font-size: 11.5px; line-height: 1.5; }
+
+  .shot-history-head {
+    flex: none; display: flex; align-items: center; gap: 8px;
+    padding: 0 12px 6px;
+    font-size: 12.5px; font-weight: 600; color: var(--text-dim);
+  }
+  .shot-history-head .spacer { flex: 1; }
+  .shot-history-note { font-weight: 400; font-size: 11.5px; }
+  .shot-history { flex: 1; min-height: 0; overflow-y: auto; border-top: 1px solid var(--border); }
+  .shot-side > .empty { padding: 12px; }
+
+  .shot-item {
+    display: flex; gap: 8px; width: 100%;
+    padding: 7px 10px;
+    border: none; border-bottom: 1px solid var(--border);
+    background: transparent; text-align: left;
+  }
+  .shot-item:hover { background: var(--hover); }
+  .shot-item.is-active { background: var(--accent-soft); box-shadow: inset 3px 0 0 var(--accent); }
+  .shot-thumb {
+    flex: none; width: 46px; height: 46px;
+    object-fit: cover; object-position: top center;
+    border: 1px solid var(--border); border-radius: var(--radius);
+    background: var(--panel-alt);
+  }
+  .shot-thumb.is-broken { visibility: hidden; }
+  .shot-item-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+  .shot-item-time { font: 11.5px/1.4 var(--mono); color: var(--text-dim); }
+  .shot-item-status { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .shot-item-snippet { font-size: 11.5px; color: var(--text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .st-done { color: var(--ok); }
+  .st-failed { color: var(--err); }
+  .st-queued, .st-running { color: var(--text-dim); }
+  .st-cancelled, .st-interrupted { color: var(--warn); }
+
+  .shot-detail { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+  .shot-detail-head {
+    flex: none; display: flex; align-items: center; gap: 8px;
+    height: 38px; padding: 0 12px;
+    background: var(--panel); border-bottom: 1px solid var(--border);
+  }
+  .shot-detail-head .spacer { flex: 1; }
+  .shot-detail-time { font: 12px var(--mono); color: var(--text-dim); white-space: nowrap; }
+  .shot-detail-status { font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 60%; }
+  .shot-actions { display: flex; align-items: center; gap: 2px; }
+
+  .shot-body { flex: 1; min-height: 0; display: flex; }
+  .shot-detail.is-empty .shot-body { display: none; }
+  .shot-detail.is-empty #detail-empty { display: block; }
+  .shot-detail:not(.is-empty) #detail-empty { display: none; }
+  #detail-empty { margin: auto; padding: 24px; text-align: center; }
+
+  .shot-image-wrap {
+    flex: 0 0 40%; min-width: 0; min-height: 0; margin: 0;
+    padding: 12px; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; gap: 6px;
+    border-right: 1px solid var(--border); overflow: auto;
+  }
+  .shot-image {
+    max-width: 100%; max-height: calc(100% - 24px);
+    object-fit: contain;
+    border: 1px solid var(--border); border-radius: var(--radius);
+    background: var(--panel);
+    cursor: zoom-in;
+  }
+  .shot-image[src=""] { display: none; }
+  .shot-image-caption {
+    max-width: 100%; font-size: 11.5px; color: var(--text-dim);
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+
+  .shot-code-wrap { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+  .shot-tabs {
+    flex: none; display: flex; align-items: center; gap: 4px;
+    padding: 6px 10px;
+    background: var(--panel-alt); border-bottom: 1px solid var(--border);
+  }
+  .shot-tabs .spacer { flex: 1; }
+  .shot-tab {
+    height: 24px; padding: 0 10px;
+    border: 1px solid transparent; border-radius: var(--radius);
+    background: transparent; color: var(--text-dim);
+    font: 600 12px var(--mono);
+  }
+  .shot-tab:hover:not(:disabled) { background: var(--hover); color: var(--text); }
+  .shot-tab.is-active { background: var(--panel); border-color: var(--border-strong); color: var(--accent); }
+  .shot-code-hint {
+    max-width: 60%; font-size: 11.5px; color: var(--text-dim);
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .shot-code {
+    flex: 1; margin: 0; padding: 12px 14px; overflow: auto;
+    font: 12.5px/1.6 var(--mono);
+    white-space: pre-wrap; overflow-wrap: anywhere;
+    background: var(--panel); user-select: text;
+  }
+  .shot-code.is-blank { color: var(--text-dim); }
+
+  @media (max-width: 860px) {
+    .shot-layout { flex-direction: column; }
+    .shot-side { width: auto; height: 45%; border-right: none; border-bottom: 1px solid var(--border); }
+    .shot-body { flex-direction: column; }
+    .shot-image-wrap { flex: 0 0 42%; border-right: none; border-bottom: 1px solid var(--border); }
+  }
 }
 
 @layer overlays {
@@ -365,6 +509,34 @@
   }
   .preview-body hr { border: none; border-top: 1px solid var(--border); }
   .preview-loading { color: var(--text-dim); }
+
+  /* ---------- 图片放大查看 ---------- */
+  .image-viewer {
+    position: fixed; inset: 0; z-index: 85;
+    background: rgba(0, 0, 0, .84);
+    overflow: hidden; touch-action: none;
+  }
+  .image-viewer-bar {
+    position: absolute; top: 12px; right: 12px; z-index: 2;
+    display: flex; align-items: center; gap: 4px;
+    padding: 4px 6px;
+    background: var(--panel);
+    border: 1px solid var(--border-strong); border-radius: var(--radius);
+    box-shadow: var(--shadow-pop);
+  }
+  .image-viewer-bar .btn { height: 24px; padding: 0 8px; }
+  .image-viewer-zoom {
+    min-width: 44px; text-align: center;
+    font: 12px var(--mono); color: var(--text-dim);
+  }
+  .image-viewer-img {
+    position: absolute; left: 50%; top: 50%;
+    max-width: 92vw; max-height: 86vh;
+    transform-origin: center;
+    cursor: grab; user-select: none;
+    -webkit-user-drag: none;
+  }
+  .image-viewer-img.is-dragging { cursor: grabbing; }
 
   /* ---------- toast（右下角工具通知） ---------- */
   .toast-container {

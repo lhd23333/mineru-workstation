@@ -1,0 +1,143 @@
+"""截图接口单元测试：上传校验 / 列表过滤 / 详情 / 原图 / 删除。
+
+只挂载 shots 路由，不启动真实 worker；队列 submit 用桩记录调用。
+"""
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from app import config, db, store
+from app.models import STATUS_DONE
+from app.routes import shots
+
+PNG_BYTES = b"\x89PNG\r\n\x1a\n" + b"\x00" * 64
+
+
+@pytest.fixture()
+def client(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path / "data")
+    monkeypatch.setattr(config, "WORKSPACE_DIR", tmp_path / "workspace")
+    monkeypatch.setattr(config, "INBOX_DIR", tmp_path / "workspace" / "inbox")
+    monkeypatch.setattr(config, "JOBS_DIR", tmp_path / "workspace" / "jobs")
+    monkeypatch.setattr(config, "DB_PATH", tmp_path / "data" / "test.db")
+    config.ensure_dirs()
+    db.init_db()
+
+    submitted: list[str] = []
+    monkeypatch.setattr(shots.queue_runner, "submit", submitted.append)
+
+    app = FastAPI()
+    app.include_router(shots.router)
+    test_client = TestClient(app)
+    test_client.submitted = submitted   # type: ignore[attr-defined]
+    return test_client
+
+
+def _upload(client):
+    resp = client.post("/api/shots", files={
+        "file": ("截图.png", PNG_BYTES, "image/png")})
+    assert resp.status_code == 200, resp.text
+    return resp.json()["shot"]
+
+
+def _create_task(kind="parse", name="paper.pdf"):
+    return store.create_task(
+        input_path="C:/fake/inbox/paper.pdf", input_name=name,
+        job_dir="C:/fake/jobs/x", params={"tier": "standard"}, kind=kind)
+
+
+def test_upload_creates_shot_task(client):
+    shot = _upload(client)
+    assert shot["status"] == "queued"
+    assert shot["progress"] == 0
+    assert client.submitted == [shot["id"]]
+
+    task = store.get_task(shot["id"])
+    assert task.kind == "shot"
+    assert task.params == {"tier": "standard"}
+    assert task.input_name == "截图.png"
+    assert Path(task.input_path).parent == config.JOBS_DIR / shot["id"]
+    assert Path(task.input_path).read_bytes() == PNG_BYTES
+    assert not (config.JOBS_DIR / shot["id"] / "input.part").exists()
+
+
+def test_upload_rejects_unknown_content(client):
+    resp = client.post("/api/shots", files={
+        "file": ("x.png", b"not an image", "image/png")})
+    assert resp.status_code == 400
+    assert "PNG" in resp.json()["detail"]
+    assert client.submitted == []
+    assert list(config.JOBS_DIR.iterdir()) == []
+
+
+def test_upload_rejects_oversize(client, monkeypatch):
+    monkeypatch.setattr(config, "MAX_SHOT_MB", 0)
+    resp = client.post("/api/shots", files={
+        "file": ("x.png", PNG_BYTES, "image/png")})
+    assert resp.status_code == 413
+    assert list(config.JOBS_DIR.iterdir()) == []
+
+
+def test_list_only_shots(client):
+    shot = _upload(client)
+    _create_task(kind="parse")
+    data = client.get("/api/shots").json()
+    assert [s["id"] for s in data["shots"]] == [shot["id"]]
+
+
+def test_detail_returns_md_and_tex(client):
+    shot = _upload(client)
+    job_dir = Path(store.get_task(shot["id"]).job_dir)
+    (job_dir / "result.md").write_text("# 标题\n", encoding="utf-8")
+    (job_dir / "result.tex").write_text("\\section{标题}\n", encoding="utf-8")
+    store.update_task(shot["id"], status=STATUS_DONE, progress=100,
+                      result={"elapsed_s": 3.2, "tex_ok": True,
+                              "snippet": "标题", "md_chars": 5})
+
+    data = client.get(f"/api/shots/{shot['id']}").json()
+    assert data["shot"]["status"] == STATUS_DONE
+    assert data["shot"]["snippet"] == "标题"
+    assert data["md"] == "# 标题\n"
+    assert data["tex"] == "\\section{标题}\n"
+
+
+def test_detail_missing_files_return_empty(client):
+    shot = _upload(client)
+    data = client.get(f"/api/shots/{shot['id']}").json()
+    assert data["md"] == ""
+    assert data["tex"] == ""
+
+
+def test_detail_rejects_non_shot(client):
+    task = _create_task(kind="parse")
+    assert client.get(f"/api/shots/{task.id}").status_code == 404
+    assert client.get("/api/shots/nope").status_code == 404
+
+
+def test_image_served(client):
+    shot = _upload(client)
+    resp = client.get(f"/api/shots/{shot['id']}/image")
+    assert resp.status_code == 200
+    assert resp.headers["content-type"] == "image/png"
+    assert resp.content == PNG_BYTES
+
+
+def test_delete_removes_record_and_dir(client):
+    shot = _upload(client)
+    job_dir = Path(store.get_task(shot["id"]).job_dir)
+    store.update_task(shot["id"], status=STATUS_DONE, progress=100)
+
+    assert client.post(f"/api/shots/{shot['id']}/delete").status_code == 200
+    assert store.get_task(shot["id"]) is None
+    assert not job_dir.exists()
+
+
+def test_delete_rejects_active(client):
+    shot = _upload(client)
+    resp = client.post(f"/api/shots/{shot['id']}/delete")
+    assert resp.status_code == 400
+    assert store.get_task(shot["id"]) is not None

@@ -14,7 +14,7 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 DATA_DIR = Path(os.environ.get("WORKSTATION_DATA_DIR", BASE_DIR / "data"))
 WORKSPACE_DIR = Path(os.environ.get("WORKSTATION_WORKSPACE_DIR", BASE_DIR / "workspace"))
 INBOX_DIR = WORKSPACE_DIR / "inbox"  # 上传的源文件
-JOBS_DIR = WORKSPACE_DIR / "jobs"  # 每任务一个独立目录
+JOBS_DIR = WORKSPACE_DIR / "jobs"  # 每任务一个独立目录（截图任务同样落在这里）
 DB_PATH = DATA_DIR / "workstation.db"
 
 # 服务监听（只绑本机回环）
@@ -28,6 +28,9 @@ MINERU_DEFAULT_TIER = os.environ.get("WORKSTATION_MINERU_TIER", "standard")
 
 # 允许上传的扩展名（MinerU 支持 PDF/图片；.epub 走 EPUB → TeX/PDF 直排线）
 UPLOAD_EXTENSIONS = {".pdf", ".png", ".jpg", ".jpeg", ".epub"}
+
+# 截图转代码：单张截图大小上限（格式按文件头判定，见 routes/shots.py）
+MAX_SHOT_MB = 30
 
 # MinerU 解析档位（UI 下拉与后端校验共用同一来源）
 TIERS = ("flash", "basic", "standard", "advanced")
@@ -44,6 +47,9 @@ TOC_COLUMNS = (1, 2)
 COVER_EXTENSIONS = {".png", ".jpg", ".jpeg", ".pdf"}
 XELATEX_EXE_DEFAULT = (
     r"C:\Users\Lenovo\AppData\Local\Programs\MiKTeX\miktex\bin\x64\xelatex.exe")
+
+# ---------- 截图转代码：Markdown → LaTeX 片段（pandoc） ----------
+PANDOC_EXE_DEFAULT = r"C:\Users\Lenovo\AppData\Local\Pandoc\pandoc.exe"
 
 
 def mineru_exe() -> str | None:
@@ -124,6 +130,16 @@ def xelatex_exe() -> str | None:
     if Path(XELATEX_EXE_DEFAULT).exists():
         return XELATEX_EXE_DEFAULT
     return shutil.which("xelatex")
+
+
+def pandoc_exe() -> str | None:
+    """定位 pandoc（截图转代码的 TeX 片段生成）：环境变量 > 默认路径 > PATH。"""
+    env = os.environ.get("WORKSTATION_PANDOC")
+    if env:
+        return env
+    if Path(PANDOC_EXE_DEFAULT).exists():
+        return PANDOC_EXE_DEFAULT
+    return shutil.which("pandoc")
 
 
 def ensure_dirs() -> None:

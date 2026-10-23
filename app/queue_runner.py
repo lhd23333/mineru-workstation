@@ -13,7 +13,7 @@ import queue
 import threading
 
 from . import store
-from .engines import epub_tex, mineru_local, pdf_nup, tex_reflow
+from .engines import epub_tex, mineru_local, pdf_nup, shot_ocr, tex_reflow
 from .models import (
     ACTIVE_STATUSES,
     STATUS_CANCELLED,
@@ -121,7 +121,15 @@ def _execute(task_id: str) -> None:
                 progress_cb=progress_cb,
                 cancel_check=cancel_check,
             )
-        else:
+        elif task.kind == "shot":
+            result = shot_ocr.convert_to_dir(
+                task.input_path,
+                task.job_dir,
+                tier=task.params.get("tier", shot_ocr.SHOT_TIER),
+                progress_cb=progress_cb,
+                cancel_check=cancel_check,
+            )
+        elif task.kind == "parse":
             client = mineru_local.MineruLocalClient(tier=task.params.get("tier"))
             result = client.parse_to_dir(
                 task.input_path,
@@ -130,6 +138,8 @@ def _execute(task_id: str) -> None:
                 progress_cb=progress_cb,
                 cancel_check=cancel_check,
             )
+        else:
+            raise ValueError(f"未知任务类型：{task.kind}")
         store.update_task(task_id, status=STATUS_DONE, progress=100,
                           stage="完成", result=result,
                           finished_at=store.now_iso())

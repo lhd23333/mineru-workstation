@@ -19,7 +19,7 @@ from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 
 from . import config, db, queue_runner, store
-from .routes import api, pages
+from .routes import api, pages, shots
 
 logging.basicConfig(
     level=logging.INFO,
@@ -45,6 +45,7 @@ app.mount("/static", StaticFiles(directory=str(config.BASE_DIR / "static")),
           name="static")
 app.include_router(pages.router)
 app.include_router(api.router)
+app.include_router(shots.router)
 
 
 def _ui_url() -> str:

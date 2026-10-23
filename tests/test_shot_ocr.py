@@ -1,0 +1,149 @@
+"""截图转代码引擎单元测试：正文清理 / TeX 归一 / pandoc 降级 / 产物落盘。
+
+不启动 MinerU 与 pandoc：客户端与 subprocess 都用桩替换，只验证本模块的编排。
+"""
+from __future__ import annotations
+
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from app.engines import shot_ocr
+
+
+def test_clean_markdown_strips_page_markers():
+    md = "# 题\n\n<!-- page 1 of 1 -->\n\n\n正文 $x^2$\n\n<!-- page 2 of 2 -->\n"
+    assert shot_ocr.clean_markdown(md) == "# 题\n\n正文 $x^2$\n"
+
+
+def test_clean_markdown_blank_when_only_markers():
+    assert shot_ocr.clean_markdown("<!-- page 1 of 1 -->\n") == ""
+    assert shot_ocr.clean_markdown("") == ""
+
+
+def test_normalize_tex_rewrites_pandoc_macros():
+    raw = (
+        "\\tightlist\n"
+        "\\pandocbounded{\\includegraphics[keepaspectratio]{images/a.png}}\n"
+        "\\st{旧}\n"
+    )
+    out = shot_ocr.normalize_tex(raw)
+    assert "\\tightlist" not in out
+    assert "\\pandocbounded" not in out
+    assert ("\\includegraphics[width=\\linewidth,height=0.8\\textheight,"
+            "keepaspectratio]{images/a.png}") in out
+    assert "\\sout{旧}" in out
+
+
+def test_normalize_tex_blank():
+    assert shot_ocr.normalize_tex("  \n\n") == ""
+
+
+def test_md_to_tex_missing_pandoc(monkeypatch):
+    monkeypatch.setattr(shot_ocr.config, "pandoc_exe", lambda: None)
+    tex, err = shot_ocr.md_to_tex("hello")
+    assert tex == ""
+    assert "pandoc" in err
+
+
+def test_md_to_tex_pandoc_failure(monkeypatch):
+    monkeypatch.setattr(shot_ocr.config, "pandoc_exe", lambda: "pandoc")
+    monkeypatch.setattr(
+        shot_ocr.subprocess, "run",
+        lambda *a, **k: SimpleNamespace(returncode=2, stdout="",
+                                        stderr="bad input\nboom\n"))
+    tex, err = shot_ocr.md_to_tex("hello")
+    assert tex == ""
+    assert "退出码 2" in err and "boom" in err
+
+
+def test_md_to_tex_success_normalizes(monkeypatch):
+    monkeypatch.setattr(shot_ocr.config, "pandoc_exe", lambda: "pandoc")
+    monkeypatch.setattr(
+        shot_ocr.subprocess, "run",
+        lambda *a, **k: SimpleNamespace(returncode=0,
+                                        stdout="\\tightlist\nbody\n", stderr=""))
+    tex, err = shot_ocr.md_to_tex("hello")
+    assert err == ""
+    assert tex == "body\n"
+
+
+def test_make_snippet_skips_markers_and_images():
+    md = "\n![img](images/1.png)\n## 结论\n正文"
+    assert shot_ocr.make_snippet(md) == "结论"
+    assert shot_ocr.make_snippet("") == ""
+
+
+class _FakeClient:
+    def __init__(self, tier=None):
+        self.tier = tier
+        self.md = ("<!-- page 1 of 1 -->\n\n# 标题\n\n"
+                   "公式 $a+b$ 与 $\\frac{d y}{d x}$\n")
+
+    def parse_to_dir(self, path, job_dir, **kwargs):
+        (Path(job_dir) / "result.md").write_text(self.md, encoding="utf-8")
+        return {"tier": self.tier, "pages": 1}
+
+
+@pytest.fixture()
+def fake_engine(monkeypatch, tmp_path):
+    client = _FakeClient()
+    monkeypatch.setattr(shot_ocr.mineru_local, "MineruLocalClient",
+                        lambda tier=None: client)
+    image = tmp_path / "input.png"
+    image.write_bytes(b"\x89PNG\r\n\x1a\n")
+    return image, client
+
+
+def test_convert_to_dir_without_pandoc(fake_engine, tmp_path, monkeypatch):
+    image, _ = fake_engine
+    monkeypatch.setattr(shot_ocr.config, "pandoc_exe", lambda: None)
+    job = tmp_path / "job"
+    meta = shot_ocr.convert_to_dir(image, job)
+
+    assert (job / "result.md").read_text(encoding="utf-8") == \
+        "# 标题\n\n公式 $\\displaystyle a+b$ 与 " \
+        "$\\displaystyle \\frac{\\mathrm{d} y}{\\mathrm{d} x}$\n"
+    assert not (job / "result.tex").exists()
+    assert meta["tex_ok"] is False
+    assert "pandoc" in meta["tex_error"]
+    assert meta["md_chars"] > 0
+    assert meta["snippet"] == "标题"
+    assert meta["elapsed_s"] >= 0
+    assert Path(job / "meta.json").is_file()
+
+
+def test_convert_to_dir_writes_tex(fake_engine, tmp_path, monkeypatch):
+    image, _ = fake_engine
+    monkeypatch.setattr(shot_ocr.config, "pandoc_exe", lambda: "pandoc")
+    monkeypatch.setattr(
+        shot_ocr.subprocess, "run",
+        lambda *a, **k: SimpleNamespace(
+            returncode=0, stdout="\\tightlist\n\\section{标题}\n", stderr=""))
+    job = tmp_path / "job"
+    meta = shot_ocr.convert_to_dir(image, job)
+    assert meta["tex_ok"] is True
+    assert meta["tex_error"] == ""
+    assert (job / "result.tex").read_text(encoding="utf-8") == "\\section{标题}\n"
+
+
+def test_convert_to_dir_clears_stale_outputs(fake_engine, tmp_path, monkeypatch):
+    image, client = fake_engine
+    job = tmp_path / "job"
+    job.mkdir()
+    (job / "result.md").write_text("旧内容", encoding="utf-8")
+    (job / "result.tex").write_text("旧 TeX", encoding="utf-8")
+    monkeypatch.setattr(shot_ocr.config, "pandoc_exe", lambda: None)
+
+    shot_ocr.convert_to_dir(image, job)
+    assert "旧内容" not in (job / "result.md").read_text(encoding="utf-8")
+    assert not (job / "result.tex").exists()
+
+
+def test_convert_to_dir_empty_result_raises(fake_engine, tmp_path, monkeypatch):
+    image, client = fake_engine
+    client.md = "<!-- page 1 of 1 -->\n"
+    monkeypatch.setattr(shot_ocr.config, "pandoc_exe", lambda: None)
+    with pytest.raises(shot_ocr.ShotOcrError):
+        shot_ocr.convert_to_dir(image, tmp_path / "job")

@@ -1,0 +1,637 @@
+/* 截图转代码页：粘贴上传 → 后台转换 → 历史与详情展示。
+   设计要点：
+   - 粘贴监听挂在 document 上，只拦剪贴板里的图片；纯文本粘贴保持浏览器默认行为
+   - 行签名不变不重建 DOM（与任务表格同一套增量思路），轮询不闪
+   - 详情响应带选中 id / 序号校验，旧响应不会覆盖后来的选择
+   - 历史与详情只在有在途任务时高频轮询（1.5s），空闲降到 5s */
+(function () {
+  'use strict';
+
+  const ACTIVE = ['queued', 'running'];
+  const ACTIVE_POLL_MS = 1500;
+  const IDLE_POLL_MS = 5000;
+
+  const els = {
+    pasteZone: document.getElementById('paste-zone'),
+    history: document.getElementById('shot-history'),
+    historyEmpty: document.getElementById('history-empty'),
+    historyCount: document.getElementById('history-count'),
+    detail: document.getElementById('shot-detail'),
+    dot: document.getElementById('detail-dot'),
+    time: document.getElementById('detail-time'),
+    status: document.getElementById('detail-status'),
+    actions: document.getElementById('detail-actions'),
+    image: document.getElementById('detail-image'),
+    imageCaption: document.getElementById('detail-image-caption'),
+    tabs: document.getElementById('shot-tabs'),
+    code: document.getElementById('shot-code'),
+    codeHint: document.getElementById('code-hint'),
+  };
+
+  const state = {
+    selectedId: null,
+    shots: [],
+    detail: null,      // { shot, md, tex }
+    detailSig: '',
+    lang: 'md',
+  };
+
+  let pendingUrl = null;   // 上传中的本地预览（object URL）
+  let uploadSeq = 0;
+  let detailSeq = 0;
+  let listBusy = false;
+  let listTimer = null;
+  const rows = new Map();  // shot_id -> <button>
+
+  /* ---------- 小工具 ---------- */
+
+  function fmtTime(iso, short) {
+    const text = String(iso || '');
+    const date = text.slice(0, 10);
+    const time = text.slice(11, 19);
+    if (!time) return date || '—';
+    return short ? date.slice(5) + ' ' + time.slice(0, 5) : date + ' ' + time;
+  }
+
+  function firstLine(text) {
+    return String(text || '').split('\n')[0];
+  }
+
+  function isActive(shot) {
+    return !!shot && ACTIVE.indexOf(shot.status) >= 0;
+  }
+
+  function statusText(shot) {
+    switch (shot.status) {
+      case 'queued': return '排队中';
+      case 'running': return (shot.progress || 0) + '% · ' + (shot.stage || '转换中');
+      case 'done': return '完成' + (shot.elapsed_s != null ? ' · ' + shot.elapsed_s + ' s' : '');
+      case 'failed': return '失败';
+      case 'cancelled': return '已终止';
+      case 'interrupted': return '已中断';
+      default: return shot.status || '—';
+    }
+  }
+
+  function dotClass(status) {
+    if (status === 'done') return 'dot-ok';
+    if (status === 'failed') return 'dot-err';
+    if (status === 'running' || status === 'queued') return 'dot-run';
+    return 'dot-unknown';
+  }
+
+  /* ---------- 历史列表 ---------- */
+
+  function historySignature(shot) {
+    return [shot.status, shot.progress, shot.stage, shot.elapsed_s,
+            shot.snippet, shot.error, shot.tex_ok].join('|');
+  }
+
+  function detailSigOf(shot) {
+    return [shot.status, shot.finished_at, shot.error, shot.elapsed_s,
+            shot.tex_ok, shot.snippet].join('|');
+  }
+
+  function buildRow(shot) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'shot-item' + (shot.id === state.selectedId ? ' is-active' : '');
+    btn.dataset.id = shot.id;
+    btn.dataset.sig = historySignature(shot);
+    btn.title = (shot.snippet || firstLine(shot.error) || shot.input_name || '');
+
+    const img = document.createElement('img');
+    img.className = 'shot-thumb';
+    img.loading = 'lazy';
+    img.alt = '';
+    img.src = '/api/shots/' + shot.id + '/image';
+    img.addEventListener('error', function () { img.classList.add('is-broken'); });
+
+    const main = document.createElement('span');
+    main.className = 'shot-item-main';
+    const time = document.createElement('span');
+    time.className = 'shot-item-time';
+    time.textContent = fmtTime(shot.created_at, true);
+    const status = document.createElement('span');
+    status.className = 'shot-item-status st-' + shot.status;
+    status.textContent = statusText(shot);
+    const note = document.createElement('span');
+    note.className = 'shot-item-snippet';
+    note.textContent = shot.snippet || (shot.error ? firstLine(shot.error) : '');
+    main.append(time, status, note);
+
+    btn.append(img, main);
+    btn.addEventListener('click', function () { select(shot.id); });
+    return btn;
+  }
+
+  function applyList(shots) {
+    state.shots = shots;
+    const seen = new Set();
+    shots.forEach(function (shot) {
+      seen.add(shot.id);
+      const sig = historySignature(shot);
+      let row = rows.get(shot.id);
+      if (!row || row.dataset.sig !== sig) {
+        const rebuilt = buildRow(shot);
+        if (row && row.parentElement) row.replaceWith(rebuilt);
+        rows.set(shot.id, rebuilt);
+        row = rebuilt;
+      }
+      row.classList.toggle('is-active', shot.id === state.selectedId);
+      els.history.appendChild(row);  // 已存在节点被移动到末尾 -> 顺序与接口一致
+    });
+    rows.forEach(function (row, id) {
+      if (!seen.has(id)) { row.remove(); rows.delete(id); }
+    });
+
+    els.history.classList.toggle('hidden', shots.length === 0);
+    els.historyEmpty.classList.toggle('hidden', shots.length > 0);
+    els.historyCount.textContent = shots.length;
+
+    const groups = { queue: 0, done: 0, stopped: 0 };
+    shots.forEach(function (shot) {
+      if (isActive(shot)) groups.queue += 1;
+      else if (shot.status === 'done') groups.done += 1;
+      else groups.stopped += 1;
+    });
+    document.getElementById('sb-queue').textContent = groups.queue;
+    document.getElementById('sb-done').textContent = groups.done;
+    document.getElementById('sb-stopped').textContent = groups.stopped;
+  }
+
+  function scheduleList(delay) {
+    clearTimeout(listTimer);
+    listTimer = setTimeout(refreshList, delay);
+  }
+
+  async function refreshList() {
+    if (listBusy) { scheduleList(800); return; }
+    listBusy = true;
+    try {
+      const data = await WS.api('/api/shots?limit=100');
+      applyList(data.shots || []);
+      if (!pendingUrl && state.selectedId) {
+        const shot = state.shots.find(function (s) { return s.id === state.selectedId; });
+        if (!shot) {
+          clearDetail();
+        } else {
+          updateDetailHead(shot);
+          if (detailSigOf(shot) !== state.detailSig) loadDetail(shot.id);
+        }
+      }
+    } catch (err) {
+      /* 轮询失败静默，等下一次 */
+    } finally {
+      listBusy = false;
+      const hasActive = state.shots.some(isActive);
+      scheduleList(hasActive ? ACTIVE_POLL_MS : IDLE_POLL_MS);
+    }
+  }
+
+  /* ---------- 详情 ---------- */
+
+  function updateDetailHead(shot) {
+    els.dot.className = 'dot ' + dotClass(shot.status);
+    els.time.textContent = fmtTime(shot.created_at, false);
+    els.status.textContent = statusText(shot);
+    els.status.title = shot.error || shot.stage || '';
+  }
+
+  function applyTabState() {
+    els.tabs.querySelectorAll('.shot-tab').forEach(function (tab) {
+      const on = tab.dataset.lang === state.lang;
+      tab.classList.toggle('is-active', on);
+      tab.setAttribute('aria-selected', on ? 'true' : 'false');
+    });
+  }
+
+  function currentText() {
+    if (!state.detail) return '';
+    return state.lang === 'tex' ? (state.detail.tex || '') : (state.detail.md || '');
+  }
+
+  function renderCode() {
+    const detail = state.detail;
+    const text = currentText();
+    els.code.textContent = text;
+    els.code.classList.toggle('is-blank', !text);
+    els.codeHint.title = '';
+    if (state.lang === 'tex') {
+      if (text) {
+        els.codeHint.textContent = '片段需 amsmath / graphicx / longtable / booktabs / hyperref / ulem';
+        els.codeHint.title = els.codeHint.textContent;
+      } else {
+        const msg = (detail && detail.shot.tex_error) || 'TeX 不可用';
+        els.codeHint.textContent = msg;
+        els.codeHint.title = msg;
+      }
+      return;
+    }
+    if (text) {
+      els.codeHint.textContent = detail && detail.shot.md_chars
+        ? detail.shot.md_chars + ' 字符' : '';
+      return;
+    }
+    const shot = detail && detail.shot;
+    const msg = shot && isActive(shot) ? (shot.stage || '转换中…')
+      : (shot && shot.error ? firstLine(shot.error) : '暂无内容');
+    els.codeHint.textContent = msg;
+    els.codeHint.title = (shot && shot.error) || '';
+  }
+
+  function setLang(lang) {
+    if (lang === 'tex' && !(state.detail && state.detail.tex)) return;
+    state.lang = lang;
+    applyTabState();
+    renderCode();
+  }
+
+  function renderActions(shot) {
+    els.actions.textContent = '';
+    if (!shot) return;
+    if (shot.status === 'done' && state.detail && (state.detail.md || state.detail.tex)) {
+      const copy = WS.iconButton('i-copy', '复制当前代码');
+      copy.addEventListener('click', copyCode);
+      els.actions.appendChild(copy);
+    }
+    if (isActive(shot)) {
+      const cancel = WS.iconButton('i-x', '终止转换');
+      cancel.addEventListener('click', function () { cancelShot(shot); });
+      els.actions.appendChild(cancel);
+    } else {
+      const retry = WS.iconButton('i-retry', '重新转换');
+      retry.addEventListener('click', function () { retryShot(shot); });
+      els.actions.appendChild(retry);
+    }
+    const folder = WS.iconButton('i-folder', '打开任务文件夹');
+    folder.addEventListener('click', function () { revealShot(shot); });
+    els.actions.appendChild(folder);
+    if (!isActive(shot)) {
+      const del = WS.iconButton('i-trash', '删除记录与文件', 'danger');
+      del.addEventListener('click', function () { deleteShot(shot); });
+      els.actions.appendChild(del);
+    }
+  }
+
+  function renderDetail(data) {
+    const shot = data.shot;
+    state.detail = data;
+    state.detailSig = detailSigOf(shot);
+    els.detail.classList.remove('is-empty');
+    updateDetailHead(shot);
+    els.image.src = '/api/shots/' + shot.id + '/image';
+    els.image.alt = '截图 ' + fmtTime(shot.created_at, false);
+    els.imageCaption.textContent = shot.input_name || '';
+    const texTab = els.tabs.querySelector('[data-lang="tex"]');
+    texTab.disabled = !data.tex;
+    texTab.title = data.tex ? '' : (shot.tex_error || '本次未生成 TeX');
+    if (state.lang === 'tex' && !data.tex) state.lang = 'md';
+    applyTabState();
+    renderCode();
+    renderActions(shot);
+  }
+
+  async function loadDetail(id) {
+    const seq = ++detailSeq;
+    try {
+      const data = await WS.api('/api/shots/' + id);
+      if (seq !== detailSeq || state.selectedId !== id) return;  // 旧响应丢弃
+      renderDetail(data);
+    } catch (err) {
+      if (seq !== detailSeq) return;
+      WS.toast('加载详情失败：' + err.message, 'err');
+    }
+  }
+
+  async function select(id) {
+    if (pendingUrl) { uploadSeq += 1; dropPending(true); }
+    state.selectedId = id;
+    rows.forEach(function (row, rid) {
+      row.classList.toggle('is-active', rid === id);
+    });
+    els.detail.classList.remove('is-empty');
+    els.dot.className = 'dot dot-unknown';
+    els.time.textContent = '—';
+    els.status.textContent = '加载中…';
+    els.actions.textContent = '';
+    els.image.removeAttribute('src');
+    els.imageCaption.textContent = '';
+    els.code.textContent = '';
+    els.codeHint.textContent = '';
+    await loadDetail(id);
+  }
+
+  function clearDetail() {
+    state.selectedId = null;
+    state.detail = null;
+    state.detailSig = '';
+    state.lang = 'md';
+    viewerClose();
+    els.detail.classList.add('is-empty');
+    els.dot.className = 'dot dot-unknown';
+    els.time.textContent = '—';
+    els.status.textContent = '';
+    els.actions.textContent = '';
+    els.image.removeAttribute('src');
+    els.imageCaption.textContent = '';
+    els.code.textContent = '';
+    els.codeHint.textContent = '';
+    els.codeHint.title = '';
+    els.tabs.querySelector('[data-lang="tex"]').disabled = true;
+    applyTabState();
+    rows.forEach(function (row) { row.classList.remove('is-active'); });
+  }
+
+  /* ---------- 动作 ---------- */
+
+  async function copyCode() {
+    const text = currentText();
+    if (!text) { WS.toast('当前没有可复制的代码', 'err'); return; }
+    try {
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(text);
+      } else {
+        fallbackCopy(text);
+      }
+      WS.toast('已复制' + (state.lang === 'tex' ? ' TeX' : ' Markdown'), 'ok');
+    } catch (err) {
+      try { fallbackCopy(text); WS.toast('已复制', 'ok'); }
+      catch (err2) { WS.toast('复制失败：' + err.message, 'err'); }
+    }
+  }
+
+  function fallbackCopy(text) {
+    const area = document.createElement('textarea');
+    area.value = text;
+    area.style.position = 'fixed';
+    area.style.opacity = '0';
+    document.body.appendChild(area);
+    area.select();
+    const ok = document.execCommand('copy');
+    area.remove();
+    if (!ok) throw new Error('浏览器拒绝复制');
+  }
+
+  async function cancelShot(shot) {
+    if (!WS.confirmAction('终止本次截图转换？')) return;
+    try {
+      await WS.postJSON('/api/tasks/' + shot.id + '/cancel', {});
+      await loadDetail(shot.id);
+      refreshList();
+    } catch (err) { WS.toast(err.message, 'err'); }
+  }
+
+  async function retryShot(shot) {
+    try {
+      await WS.postJSON('/api/tasks/' + shot.id + '/retry', {});
+      await loadDetail(shot.id);
+      refreshList();
+    } catch (err) { WS.toast(err.message, 'err'); }
+  }
+
+  async function revealShot(shot) {
+    try {
+      await WS.postJSON('/api/tasks/' + shot.id + '/reveal', {});
+    } catch (err) { WS.toast(err.message, 'err'); }
+  }
+
+  async function deleteShot(shot) {
+    if (!WS.confirmAction('删除这条截图记录及其文件？')) return;
+    try {
+      await WS.postJSON('/api/shots/' + shot.id + '/delete', {});
+      clearDetail();
+      refreshList();
+    } catch (err) { WS.toast(err.message, 'err'); }
+  }
+
+  /* ---------- 图片放大查看 ---------- */
+
+  const viewer = {
+    root: document.getElementById('image-viewer'),
+    img: document.getElementById('viewer-image'),
+    zoom: document.getElementById('viewer-zoom'),
+    scale: 1,
+    tx: 0,
+    ty: 0,
+    drag: null,
+  };
+
+  function viewerApply() {
+    viewer.img.style.transform =
+      'translate(-50%, -50%) translate(' + viewer.tx + 'px,' + viewer.ty + 'px)'
+      + ' scale(' + viewer.scale + ')';
+    viewer.zoom.textContent = Math.round(viewer.scale * 100) + '%';
+  }
+
+  function viewerOpen(src) {
+    if (!src) return;
+    viewer.img.src = src;
+    viewer.scale = 1;
+    viewer.tx = 0;
+    viewer.ty = 0;
+    viewerApply();
+    viewer.root.classList.remove('hidden');
+  }
+
+  function viewerClose() {
+    viewer.root.classList.add('hidden');
+    viewer.img.removeAttribute('src');
+    viewer.drag = null;
+  }
+
+  function viewerZoom(factor, clientX, clientY) {
+    const rect = viewer.root.getBoundingClientRect();
+    const mx = clientX - (rect.left + rect.width / 2);
+    const my = clientY - (rect.top + rect.height / 2);
+    const next = Math.min(8, Math.max(0.2, viewer.scale * factor));
+    if (next === viewer.scale) return;
+    const ratio = next / viewer.scale;
+    viewer.tx = mx - (mx - viewer.tx) * ratio;
+    viewer.ty = my - (my - viewer.ty) * ratio;
+    viewer.scale = next;
+    viewerApply();
+  }
+
+  function viewerReset() {
+    viewer.scale = 1;
+    viewer.tx = 0;
+    viewer.ty = 0;
+    viewerApply();
+  }
+
+  function bindViewer() {
+    els.image.addEventListener('click', function () {
+      viewerOpen(els.image.getAttribute('src'));
+    });
+
+    viewer.root.addEventListener('wheel', function (event) {
+      event.preventDefault();
+      viewerZoom(event.deltaY < 0 ? 1.15 : 1 / 1.15,
+                 event.clientX, event.clientY);
+    }, { passive: false });
+
+    viewer.img.addEventListener('pointerdown', function (event) {
+      event.preventDefault();
+      viewer.drag = { x: event.clientX, y: event.clientY,
+                      tx: viewer.tx, ty: viewer.ty };
+      viewer.img.setPointerCapture(event.pointerId);
+      viewer.img.classList.add('is-dragging');
+    });
+    viewer.img.addEventListener('pointermove', function (event) {
+      if (!viewer.drag) return;
+      viewer.tx = viewer.drag.tx + (event.clientX - viewer.drag.x);
+      viewer.ty = viewer.drag.ty + (event.clientY - viewer.drag.y);
+      viewerApply();
+    });
+    function endDrag(event) {
+      if (!viewer.drag) return;
+      viewer.drag = null;
+      viewer.img.classList.remove('is-dragging');
+      if (viewer.img.hasPointerCapture(event.pointerId)) {
+        viewer.img.releasePointerCapture(event.pointerId);
+      }
+    }
+    viewer.img.addEventListener('pointerup', endDrag);
+    viewer.img.addEventListener('pointercancel', endDrag);
+    viewer.img.addEventListener('dblclick', viewerReset);
+
+    viewer.root.addEventListener('click', function (event) {
+      if (event.target === viewer.root) viewerClose();
+    });
+
+    document.getElementById('viewer-in').addEventListener('click', function () {
+      const rect = viewer.root.getBoundingClientRect();
+      viewerZoom(1.25, rect.left + rect.width / 2, rect.top + rect.height / 2);
+    });
+    document.getElementById('viewer-out').addEventListener('click', function () {
+      const rect = viewer.root.getBoundingClientRect();
+      viewerZoom(1 / 1.25, rect.left + rect.width / 2, rect.top + rect.height / 2);
+    });
+    document.getElementById('viewer-reset').addEventListener('click', viewerReset);
+    document.getElementById('viewer-close').addEventListener('click', viewerClose);
+
+    document.addEventListener('keydown', function (event) {
+      if (event.key === 'Escape' && !viewer.root.classList.contains('hidden')) {
+        event.preventDefault();
+        viewerClose();
+      }
+    });
+  }
+
+  /* ---------- 粘贴上传 ---------- */
+
+  function dropPending(revoke) {
+    if (revoke && pendingUrl) URL.revokeObjectURL(pendingUrl);
+    pendingUrl = null;
+  }
+
+  function showPending(url) {
+    dropPending(true);
+    viewerClose();
+    pendingUrl = url;
+    state.selectedId = null;
+    state.detail = null;       // 旧记录的代码不能盖住"上传中"提示
+    state.detailSig = '';
+    state.lang = 'md';
+    rows.forEach(function (row) { row.classList.remove('is-active'); });
+    els.detail.classList.remove('is-empty');
+    els.dot.className = 'dot dot-run';
+    els.time.textContent = '刚刚粘贴';
+    els.status.textContent = '上传中…';
+    els.actions.textContent = '';
+    els.image.src = url;
+    els.image.alt = '待转换截图';
+    els.imageCaption.textContent = '待上传截图';
+    els.code.textContent = '';
+    els.codeHint.textContent = '上传完成后自动开始转换';
+    els.codeHint.title = '';
+    els.tabs.querySelector('[data-lang="tex"]').disabled = true;
+    applyTabState();
+  }
+
+  function extFromType(type) {
+    if (type === 'image/jpeg') return '.jpg';
+    if (type === 'image/webp') return '.webp';
+    return '.png';
+  }
+
+  async function uploadFile(file) {
+    const seq = ++uploadSeq;
+    const url = URL.createObjectURL(file);
+    showPending(url);
+    const form = new FormData();
+    form.append('file', file, '截图' + extFromType(file.type));
+    try {
+      const resp = await fetch('/api/shots', { method: 'POST', body: form });
+      let data = null;
+      try { data = await resp.json(); } catch (err) { /* 非 JSON */ }
+      if (!resp.ok) {
+        throw new Error((data && data.detail) || ('HTTP ' + resp.status));
+      }
+      if (seq !== uploadSeq) return;  // 已被更晚的粘贴或手动选择取代
+      dropPending(false);
+      await select(data.shot.id);
+      refreshList();                  // 立刻把新记录画进历史（空闲轮询间隔较长）
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      if (seq !== uploadSeq) return;
+      dropPending(true);
+      clearDetail();
+      WS.toast('截图上传失败：' + err.message, 'err');
+    }
+  }
+
+  function imageFromClipboard(event) {
+    const data = event.clipboardData;
+    if (!data) return null;
+    const items = data.items ? Array.from(data.items) : [];
+    for (const item of items) {
+      if (item.kind === 'file' && item.type && item.type.indexOf('image/') === 0) {
+        const file = item.getAsFile();
+        if (file) return file;
+      }
+    }
+    const files = data.files ? Array.from(data.files) : [];
+    for (const file of files) {
+      if (file.type && file.type.indexOf('image/') === 0) return file;
+    }
+    return null;
+  }
+
+  /* ---------- 事件绑定 ---------- */
+
+  document.addEventListener('paste', function (event) {
+    const file = imageFromClipboard(event);
+    if (!file) return;          // 纯文本等：保持浏览器默认粘贴
+    event.preventDefault();
+    uploadFile(file);
+  });
+
+  els.pasteZone.addEventListener('click', function () { els.pasteZone.focus(); });
+
+  els.tabs.addEventListener('click', function (event) {
+    const tab = event.target.closest('.shot-tab');
+    if (tab) setLang(tab.dataset.lang);
+  });
+
+  /* 页面隐藏时停掉高频轮询，回来立即刷新 */
+  document.addEventListener('visibilitychange', function () {
+    if (!document.hidden) refreshList();
+  });
+
+  /* 供浏览器端自测与调试使用 */
+  window.WSShot = {
+    state: state,
+    select: select,
+    refreshList: refreshList,
+    uploadFile: uploadFile,
+    setLang: setLang,
+    viewerOpen: viewerOpen,
+    viewerClose: viewerClose,
+  };
+
+  bindViewer();
+  clearDetail();
+  refreshList();
+})();

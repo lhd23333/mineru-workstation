@@ -21,6 +21,8 @@
     <symbol id="i-folder" viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></symbol>
     <symbol id="i-trash" viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></symbol>
     <symbol id="i-retry" viewBox="0 0 24 24"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></symbol>
+    <symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></symbol>
   </svg>
 
   <div class="app">
@@ -29,12 +31,11 @@
         <svg class="icon"><use href="#i-file"/></svg>
         <span class="brand-name">MinerU 文件工作站</span>
       </div>
-      <button type="button" class="btn" id="btn-choose">
-        <svg class="icon"><use href="#i-plus"/></svg>添加文件
-      </button>
-      <button type="button" class="btn btn-primary" id="btn-submit" disabled>
-        <svg class="icon"><use href="#i-play"/></svg><span id="btn-submit-text">开始解析</span>
-      </button>
+      <nav class="nav-tabs" aria-label="功能">
+        <a class="nav-tab {% if page == 'files' %}is-active{% endif %}" href="/">文件转换</a>
+        <a class="nav-tab {% if page == 'shots' %}is-active{% endif %}" href="/shots">截图转代码</a>
+      </nav>
+      {% block toolbar_actions %}{% endblock %}
       <span class="spacer"></span>
       <span class="status-item">
         <span class="dot dot-unknown" id="mineru-dot"></span>

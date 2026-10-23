@@ -1,5 +1,14 @@
 {% extends "base.html" %}
 
+{% block toolbar_actions %}
+<button type="button" class="btn" id="btn-choose">
+  <svg class="icon"><use href="#i-plus"/></svg>添加文件
+</button>
+<button type="button" class="btn btn-primary" id="btn-submit" disabled>
+  <svg class="icon"><use href="#i-play"/></svg><span id="btn-submit-text">开始解析</span>
+</button>
+{% endblock %}
+
 {% block content %}
 <div class="options-bar">
   <span class="options-label">解析档位</span>

@@ -60,11 +60,32 @@ def get_task(task_id: str) -> Task | None:
     return Task.from_row(row) if row else None
 
 
-def list_tasks(limit: int = 200) -> list[Task]:
+def list_tasks(
+    limit: int = 200, *, kind: str | None = None,
+    exclude_kind: str | None = None,
+) -> list[Task]:
+    """按创建时间倒序列任务；可用 kind / exclude_kind 在 SQL 层过滤。
+
+    过滤必须发生在 LIMIT 之前：截图（kind=shot）记录很多时，先取窗口再过滤
+    会把文件任务挤出列表。rowid 做同秒兜底，保证轮询时顺序稳定。
+    """
+    if kind is not None and exclude_kind is not None:
+        raise ValueError("kind 与 exclude_kind 不能同时指定")
+    clauses: list[str] = []
+    values: list = []
+    if kind is not None:
+        clauses.append("kind = ?")
+        values.append(kind)
+    if exclude_kind is not None:
+        clauses.append("kind != ?")
+        values.append(exclude_kind)
+    sql = "SELECT * FROM tasks"
+    if clauses:
+        sql += " WHERE " + " AND ".join(clauses)
+    sql += " ORDER BY created_at DESC, rowid DESC LIMIT ?"
+    values.append(limit)
     with db.session() as conn:
-        rows = conn.execute(
-            "SELECT * FROM tasks ORDER BY created_at DESC LIMIT ?", (limit,)
-        ).fetchall()
+        rows = conn.execute(sql, values).fetchall()
     return [Task.from_row(r) for r in rows]
 
 
