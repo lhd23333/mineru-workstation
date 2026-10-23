@@ -26,6 +26,9 @@
     tabs: document.getElementById('shot-tabs'),
     code: document.getElementById('shot-code'),
     codeHint: document.getElementById('code-hint'),
+    dirty: document.getElementById('code-dirty'),
+    saveBtn: document.getElementById('btn-code-save'),
+    revertBtn: document.getElementById('btn-code-revert'),
   };
 
   const state = {
@@ -42,6 +45,8 @@
   let listBusy = false;
   let listTimer = null;
   const rows = new Map();  // shot_id -> <button>
+  const drafts = new Map();  // "shot_id:lang" -> 未保存的编辑内容（仅内存，切记录/切标签不丢）
+  let saving = false;
 
   /* ---------- 小工具 ---------- */
 
@@ -206,38 +211,178 @@
     });
   }
 
-  function currentText() {
+  /* ---------- 代码编辑 ---------- */
+
+  function originalText(lang) {
     if (!state.detail) return '';
-    return state.lang === 'tex' ? (state.detail.tex || '') : (state.detail.md || '');
+    lang = lang || state.lang;
+    return lang === 'tex' ? (state.detail.tex || '') : (state.detail.md || '');
   }
 
-  function renderCode() {
+  function draftKey(id, lang) {
+    return (id || state.selectedId) + ':' + (lang || state.lang);
+  }
+
+  function hasDrafts(id) {
+    const prefix = id + ':';
+    return Array.from(drafts.keys()).some(function (key) {
+      return key.indexOf(prefix) === 0;
+    });
+  }
+
+  function dropDrafts(id) {
+    const prefix = id + ':';
+    Array.from(drafts.keys()).forEach(function (key) {
+      if (key.indexOf(prefix) === 0) drafts.delete(key);
+    });
+  }
+
+  function updateDirtyUI() {
+    const dirty = !!state.selectedId && !!state.detail && drafts.has(draftKey());
+    els.dirty.classList.toggle('hidden', !dirty);
+    els.saveBtn.classList.toggle('hidden', !dirty);
+    els.revertBtn.classList.toggle('hidden', !dirty);
+    els.saveBtn.disabled = saving;
+    els.saveBtn.textContent = saving ? '保存中…' : '保存';
+  }
+
+  function updateCodeHint() {
     const detail = state.detail;
-    const text = currentText();
-    els.code.textContent = text;
-    els.code.classList.toggle('is-blank', !text);
-    els.codeHint.title = '';
+    if (!detail) { els.codeHint.textContent = ''; els.codeHint.title = ''; return; }
+    const shot = detail.shot;
+    const text = els.code.value;
     if (state.lang === 'tex') {
       if (text) {
         els.codeHint.textContent = '片段需 amsmath / graphicx / longtable / booktabs / hyperref / ulem';
         els.codeHint.title = els.codeHint.textContent;
       } else {
-        const msg = (detail && detail.shot.tex_error) || 'TeX 不可用';
+        const msg = shot.tex_error || 'TeX 不可用';
         els.codeHint.textContent = msg;
         els.codeHint.title = msg;
       }
       return;
     }
     if (text) {
-      els.codeHint.textContent = detail && detail.shot.md_chars
-        ? detail.shot.md_chars + ' 字符' : '';
+      els.codeHint.textContent = text.length + ' 字符';
+      els.codeHint.title = '';
       return;
     }
-    const shot = detail && detail.shot;
-    const msg = shot && isActive(shot) ? (shot.stage || '转换中…')
-      : (shot && shot.error ? firstLine(shot.error) : '暂无内容');
+    const msg = isActive(shot) ? (shot.stage || '转换中…')
+      : (shot.error ? firstLine(shot.error) : '暂无内容');
     els.codeHint.textContent = msg;
-    els.codeHint.title = (shot && shot.error) || '';
+    els.codeHint.title = shot.error || '';
+  }
+
+  function applyEditorText(text) {
+    if (els.code.value !== text) els.code.value = text;  // 值没变就不动，保住光标与撤销栈
+  }
+
+  function renderCode() {
+    const detail = state.detail;
+    const editable = !!detail && detail.shot.status === 'done';
+    const draft = state.selectedId ? drafts.get(draftKey()) : undefined;
+    applyEditorText(draft !== undefined ? draft : originalText());
+    els.code.disabled = !editable;
+    els.code.readOnly = !editable;
+    updateDirtyUI();
+    updateCodeHint();
+  }
+
+  /* 没有可显示的记录（加载中 / 上传中）时清空并锁住编辑区 */
+  function resetEditor(hint) {
+    applyEditorText('');
+    els.code.disabled = true;
+    els.code.readOnly = true;
+    els.codeHint.textContent = hint || '';
+    els.codeHint.title = '';
+    els.dirty.classList.add('hidden');
+    els.saveBtn.classList.add('hidden');
+    els.revertBtn.classList.add('hidden');
+  }
+
+  /* 编辑后同步内存草稿：与识别原文一致即视为"没有修改" */
+  function syncDraft() {
+    if (!state.selectedId) return;
+    const key = draftKey();
+    const text = els.code.value;
+    if (text === originalText()) drafts.delete(key);
+    else drafts.set(key, text);
+    updateDirtyUI();
+    updateCodeHint();
+  }
+
+  /* 替换选区文本：优先 execCommand，保住原生撤销栈；失败退回 setRangeText */
+  function editRange(from, to, text, selStart, selEnd) {
+    const area = els.code;
+    area.focus();
+    area.setSelectionRange(from, to);
+    let ok = false;
+    try { ok = document.execCommand('insertText', false, text); }
+    catch (err) { ok = false; }
+    if (!ok) area.setRangeText(text, from, to, 'end');  // 不触发 input，下面补同步
+    if (selStart != null) area.setSelectionRange(selStart, selEnd == null ? selStart : selEnd);
+    syncDraft();
+  }
+
+  /* Tab 缩进两空格；多行选中时逐行缩进 */
+  function insertIndent() {
+    const area = els.code;
+    const value = area.value;
+    const start = area.selectionStart;
+    const end = area.selectionEnd;
+    if (start === end) {
+      editRange(start, end, '  ', start + 2);
+      return;
+    }
+    const blockStart = value.lastIndexOf('\n', start - 1) + 1;
+    const blockEnd = (end > blockStart && value[end - 1] === '\n') ? end - 1 : end;
+    const block = value.slice(blockStart, blockEnd);
+    const indented = block.split('\n').map(function (line) {
+      return line.length ? '  ' + line : line;
+    }).join('\n');
+    if (indented !== block) {
+      editRange(blockStart, blockEnd, indented,
+                blockStart, blockStart + indented.length);
+    }
+  }
+
+  async function saveCode() {
+    if (saving) return;
+    const id = state.selectedId;
+    const lang = state.lang;
+    if (!id || !state.detail || state.detail.shot.status !== 'done') return;
+    const key = draftKey(id, lang);
+    if (!drafts.has(key)) return;
+    const content = els.code.value;
+    if (!content.trim()) { WS.toast('内容为空，未保存', 'err'); return; }
+    saving = true;
+    updateDirtyUI();
+    try {
+      const data = await WS.postJSON('/api/shots/' + id + '/save',
+                                     { lang: lang, content: content });
+      if (drafts.get(key) === content) drafts.delete(key);  // 期间又改过则保留新草稿
+      if (state.selectedId === id && state.detail) {
+        state.detail[lang] = content;
+        state.detail.shot = data.shot;
+        state.detailSig = detailSigOf(data.shot);   // 防止轮询拿旧详情覆盖
+        renderCode();
+      }
+      refreshList();               // snippet / 字符数变了，历史列表跟着更新
+      WS.toast('已保存 ' + (lang === 'tex' ? 'TeX' : 'Markdown'), 'ok');
+    } catch (err) {
+      WS.toast('保存失败：' + err.message, 'err');
+    } finally {
+      saving = false;
+      updateDirtyUI();
+    }
+  }
+
+  function revertCode() {
+    const key = draftKey();
+    if (!drafts.has(key)) return;
+    if (!WS.confirmAction('放弃当前语言的未保存修改？')) return;
+    drafts.delete(key);
+    renderCode();
   }
 
   function setLang(lang) {
@@ -317,8 +462,7 @@
     els.actions.textContent = '';
     els.image.removeAttribute('src');
     els.imageCaption.textContent = '';
-    els.code.textContent = '';
-    els.codeHint.textContent = '';
+    resetEditor('');
     await loadDetail(id);
   }
 
@@ -335,9 +479,7 @@
     els.actions.textContent = '';
     els.image.removeAttribute('src');
     els.imageCaption.textContent = '';
-    els.code.textContent = '';
-    els.codeHint.textContent = '';
-    els.codeHint.title = '';
+    resetEditor('');
     els.tabs.querySelector('[data-lang="tex"]').disabled = true;
     applyTabState();
     rows.forEach(function (row) { row.classList.remove('is-active'); });
@@ -346,7 +488,7 @@
   /* ---------- 动作 ---------- */
 
   async function copyCode() {
-    const text = currentText();
+    const text = els.code.value;   // 优先复制编辑器里的当前内容（含未保存修改）
     if (!text) { WS.toast('当前没有可复制的代码', 'err'); return; }
     try {
       if (navigator.clipboard && window.isSecureContext) {
@@ -383,7 +525,12 @@
   }
 
   async function retryShot(shot) {
+    if (hasDrafts(shot.id)
+        && !WS.confirmAction('重新转换会覆盖当前识别结果，未保存的修改将丢失。继续？')) {
+      return;
+    }
     try {
+      dropDrafts(shot.id);
       await WS.postJSON('/api/tasks/' + shot.id + '/retry', {});
       await loadDetail(shot.id);
       refreshList();
@@ -400,6 +547,7 @@
     if (!WS.confirmAction('删除这条截图记录及其文件？')) return;
     try {
       await WS.postJSON('/api/shots/' + shot.id + '/delete', {});
+      dropDrafts(shot.id);
       clearDetail();
       refreshList();
     } catch (err) { WS.toast(err.message, 'err'); }
@@ -543,9 +691,7 @@
     els.image.src = url;
     els.image.alt = '待转换截图';
     els.imageCaption.textContent = '待上传截图';
-    els.code.textContent = '';
-    els.codeHint.textContent = '上传完成后自动开始转换';
-    els.codeHint.title = '';
+    resetEditor('上传完成后自动开始转换');
     els.tabs.querySelector('[data-lang="tex"]').disabled = true;
     applyTabState();
   }
@@ -615,6 +761,22 @@
     if (tab) setLang(tab.dataset.lang);
   });
 
+  els.code.addEventListener('input', syncDraft);
+  els.code.addEventListener('keydown', function (event) {
+    if (event.key === 'Tab' && !event.ctrlKey && !event.altKey && !event.metaKey) {
+      event.preventDefault();
+      insertIndent();
+      return;
+    }
+    if ((event.ctrlKey || event.metaKey) && !event.altKey
+        && event.key.toLowerCase() === 's') {
+      event.preventDefault();
+      saveCode();
+    }
+  });
+  els.saveBtn.addEventListener('click', saveCode);
+  els.revertBtn.addEventListener('click', revertCode);
+
   /* 页面隐藏时停掉高频轮询，回来立即刷新 */
   document.addEventListener('visibilitychange', function () {
     if (!document.hidden) refreshList();
@@ -623,10 +785,13 @@
   /* 供浏览器端自测与调试使用 */
   window.WSShot = {
     state: state,
+    drafts: drafts,
     select: select,
     refreshList: refreshList,
     uploadFile: uploadFile,
     setLang: setLang,
+    saveCode: saveCode,
+    revertCode: revertCode,
     viewerOpen: viewerOpen,
     viewerClose: viewerClose,
   };

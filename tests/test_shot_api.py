@@ -141,3 +141,73 @@ def test_delete_rejects_active(client):
     resp = client.post(f"/api/shots/{shot['id']}/delete")
     assert resp.status_code == 400
     assert store.get_task(shot["id"]) is not None
+
+
+def _done_shot(client, md="# 原标题\n", tex="\\section{原标题}\n"):
+    shot = _upload(client)
+    job_dir = Path(store.get_task(shot["id"]).job_dir)
+    (job_dir / "result.md").write_text(md, encoding="utf-8")
+    (job_dir / "result.tex").write_text(tex, encoding="utf-8")
+    store.update_task(shot["id"], status=STATUS_DONE, progress=100,
+                      result={"elapsed_s": 1.0, "tex_ok": True,
+                              "snippet": "原标题", "md_chars": len(md)})
+    return shot, job_dir
+
+
+def test_save_md_rewrites_file_and_summary(client):
+    shot, job_dir = _done_shot(client)
+    new_md = "# 新标题\n\n编辑后的正文\n"
+    resp = client.post(f"/api/shots/{shot['id']}/save",
+                       json={"lang": "md", "content": new_md})
+    assert resp.status_code == 200, resp.text
+    assert (job_dir / "result.md").read_text(encoding="utf-8") == new_md
+    assert (job_dir / "result.tex").read_text(encoding="utf-8") == "\\section{原标题}\n"
+    assert not (job_dir / "result.md.part").exists()
+
+    data = client.get(f"/api/shots/{shot['id']}").json()
+    assert data["md"] == new_md
+    assert data["shot"]["snippet"] == "新标题"
+    assert data["shot"]["md_chars"] == len(new_md)
+
+
+def test_save_tex_clears_error(client):
+    shot, job_dir = _done_shot(client)
+    store.update_task(shot["id"], result={"tex_ok": False, "tex_error": "pandoc 缺失"})
+    resp = client.post(f"/api/shots/{shot['id']}/save",
+                       json={"lang": "tex", "content": "\\textbf{手改}\n"})
+    assert resp.status_code == 200, resp.text
+    assert (job_dir / "result.tex").read_text(encoding="utf-8") == "\\textbf{手改}\n"
+    shot_data = client.get(f"/api/shots/{shot['id']}").json()["shot"]
+    assert shot_data["tex_ok"] is True
+    assert shot_data["tex_error"] == ""
+
+
+def test_save_rejects_active(client):
+    shot = _upload(client)
+    resp = client.post(f"/api/shots/{shot['id']}/save",
+                       json={"lang": "md", "content": "# x\n"})
+    assert resp.status_code == 400
+    assert "完成" in resp.json()["detail"]
+
+
+def test_save_rejects_bad_input(client):
+    shot, job_dir = _done_shot(client)
+    url = f"/api/shots/{shot['id']}/save"
+    assert client.post(url, json={"lang": "docx", "content": "x"}).status_code == 400
+    assert client.post(url, json={"lang": "md", "content": "   \n"}).status_code == 400
+    assert (job_dir / "result.md").read_text(encoding="utf-8") == "# 原标题\n"
+
+
+def test_save_rejects_oversize(client, monkeypatch):
+    shot, _ = _done_shot(client)
+    monkeypatch.setattr(shots, "_MAX_SAVE_CHARS", 10)
+    resp = client.post(f"/api/shots/{shot['id']}/save",
+                       json={"lang": "md", "content": "x" * 11})
+    assert resp.status_code == 413
+
+
+def test_save_rejects_non_shot(client):
+    task = _create_task(kind="parse")
+    resp = client.post(f"/api/shots/{task.id}/save",
+                       json={"lang": "md", "content": "x"})
+    assert resp.status_code == 404

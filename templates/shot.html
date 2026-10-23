@@ -42,10 +42,16 @@
                   role="tab" aria-selected="true">MD</button>
           <button type="button" class="shot-tab" data-lang="tex"
                   role="tab" aria-selected="false">TeX</button>
+          <span class="shot-dirty hidden" id="code-dirty">未保存</span>
           <span class="spacer"></span>
+          <button type="button" class="link-btn hidden" id="btn-code-revert"
+                  title="放弃当前语言的修改，恢复为识别结果">还原</button>
+          <button type="button" class="btn hidden" id="btn-code-save"
+                  title="保存修改（Ctrl+S）">保存</button>
           <span class="shot-code-hint" id="code-hint"></span>
         </div>
-        <pre class="shot-code" id="shot-code"></pre>
+        <textarea class="shot-code" id="shot-code" spellcheck="false"
+                  placeholder="转换完成后在这里显示与编辑代码"></textarea>
       </div>
     </div>
 

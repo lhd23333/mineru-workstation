@@ -14,14 +14,21 @@ from pathlib import Path
 
 from fastapi import APIRouter, File, HTTPException, UploadFile
 from fastapi.responses import FileResponse
+from pydantic import BaseModel
 
 from .. import config, queue_runner, store
 from ..engines import shot_ocr
-from ..models import ACTIVE_STATUSES
+from ..models import ACTIVE_STATUSES, STATUS_DONE
 
 router = APIRouter(prefix="/api/shots")
 
 _MEDIA_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".webp": "image/webp"}
+_MAX_SAVE_CHARS = 2_000_000
+
+
+class SaveShotPayload(BaseModel):
+    lang: str      # md | tex
+    content: str
 
 
 def _get_shot_or_404(shot_id: str):
@@ -127,6 +134,37 @@ def get_shot(shot_id: str):
         "md": md_path.read_text(encoding="utf-8") if md_path.is_file() else "",
         "tex": tex_path.read_text(encoding="utf-8") if tex_path.is_file() else "",
     }
+
+
+@router.post("/{shot_id}/save")
+def save_shot(shot_id: str, payload: SaveShotPayload):
+    """保存编辑器里的修改：md 写 result.md，tex 写 result.tex（各自独立）。"""
+    task = _get_shot_or_404(shot_id)
+    if task.status != STATUS_DONE:
+        raise HTTPException(400, "转换完成后才能保存修改")
+    lang = (payload.lang or "").strip().lower()
+    if lang not in ("md", "tex"):
+        raise HTTPException(400, f"未知语言：{lang}（可选 md / tex）")
+    content = payload.content or ""
+    if not content.strip():
+        raise HTTPException(400, "内容为空，未保存")
+    if len(content) > _MAX_SAVE_CHARS:
+        raise HTTPException(413, "内容过长（超过 200 万字符）")
+
+    target = Path(task.job_dir) / ("result.md" if lang == "md" else "result.tex")
+    part = target.with_suffix(target.suffix + ".part")
+    part.write_text(content, encoding="utf-8")
+    part.replace(target)          # 原子替换，避免预览读到半截内容
+
+    result = dict(task.result or {})
+    if lang == "md":
+        result["md_chars"] = len(content)
+        result["snippet"] = shot_ocr.make_snippet(content)
+    else:
+        result["tex_ok"] = True
+        result["tex_error"] = ""
+    store.update_task(shot_id, result=result)
+    return {"ok": True, "shot": _summary(store.get_task(shot_id))}
 
 
 @router.get("/{shot_id}/image")
