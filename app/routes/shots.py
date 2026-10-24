@@ -8,8 +8,12 @@ magic bytes 判定而非信任文件名；图片/产物读取前都做目录包�
 """
 from __future__ import annotations
 
+import io
+import os
 import shutil
+import time
 import uuid
+from datetime import datetime
 from pathlib import Path
 
 from fastapi import APIRouter, File, HTTPException, UploadFile
@@ -24,6 +28,11 @@ router = APIRouter(prefix="/api/shots")
 
 _MEDIA_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".webp": "image/webp"}
 _MAX_SAVE_CHARS = 2_000_000
+
+# 右键粘贴：剪贴板可能被其他程序短暂占用（OpenClipboard 失败），重试几次
+_CLIPBOARD_TRIES = 3
+_CLIPBOARD_RETRY_S = 0.05
+_CLIPBOARD_FILE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
 
 
 class SaveShotPayload(BaseModel):
@@ -46,6 +55,71 @@ def _sniff_ext(head: bytes) -> str | None:
         return ".jpg"
     if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
         return ".webp"
+    return None
+
+
+def _register_shot(job_dir: Path, input_path: Path, name: str):
+    """截图文件已落盘后统一建任务并送入队列。"""
+    task = store.create_task(
+        task_id=job_dir.name,
+        kind="shot",
+        input_path=str(input_path),
+        input_name=name,
+        job_dir=str(job_dir),
+        params={"tier": shot_ocr.SHOT_TIER},
+    )
+    queue_runner.submit(task.id)
+    return task
+
+
+def _encode_png(img) -> bytes:
+    """剪贴板位图统一转 PNG（浏览器上传链路只认 PNG/JPG/WebP 文件头）。"""
+    if img.mode not in ("RGB", "RGBA", "L", "LA", "P"):
+        img = img.convert("RGB")
+    buf = io.BytesIO()
+    img.save(buf, "PNG")
+    return buf.getvalue()
+
+
+def _clipboard_png() -> bytes | None:
+    """读取本机剪贴板中的图片并编码为 PNG；剪贴板没有图片返回 None。
+
+    浏览器的 contextmenu 事件不携带剪贴板数据，右键粘贴只能由本机服务代读。
+    支持位图（截图工具常用）与复制的图片文件路径（资源管理器）。
+    """
+    try:
+        from PIL import Image, ImageGrab
+    except ImportError as exc:
+        raise HTTPException(503, "服务端缺少 Pillow，无法读取剪贴板图片") from exc
+    if os.name != "nt":
+        raise HTTPException(501, "右键粘贴剪贴板图片目前仅支持 Windows")
+
+    grabbed = None
+    last_exc: OSError | None = None
+    for _ in range(_CLIPBOARD_TRIES):
+        try:
+            grabbed = ImageGrab.grabclipboard()
+            break
+        except OSError as exc:          # 剪贴板被别的程序占用
+            last_exc = exc
+            time.sleep(_CLIPBOARD_RETRY_S)
+    if last_exc is not None and grabbed is None:
+        raise HTTPException(503, f"读取剪贴板失败：{last_exc}")
+    if grabbed is None:
+        return None
+
+    items = grabbed if isinstance(grabbed, list) else [grabbed]
+    for item in items:
+        try:
+            if isinstance(item, Image.Image):
+                return _encode_png(item)
+            path = Path(item)
+            if path.suffix.lower() not in _CLIPBOARD_FILE_EXTS:
+                continue
+            with Image.open(path) as img:
+                return _encode_png(img)
+        except (OSError, ValueError, TypeError):
+            continue                         # 个别无效项跳过，继续找下一个
     return None
 
 
@@ -102,15 +176,37 @@ async def create_shot(file: UploadFile = File(...)):
         raise HTTPException(500, f"接收截图失败：{exc}")
 
     name = Path(file.filename or "").name or f"截图{ext}"
-    task = store.create_task(
-        task_id=task_id,
-        kind="shot",
-        input_path=str(input_path),
-        input_name=name,
-        job_dir=str(job_dir),
-        params={"tier": shot_ocr.SHOT_TIER},
-    )
-    queue_runner.submit(task.id)
+    task = _register_shot(job_dir, input_path, name)
+    return {"ok": True, "shot": _summary(task)}
+
+
+@router.post("/clipboard")
+def create_shot_from_clipboard():
+    """右键粘贴：直接取本机系统剪贴板里的图片建任务。
+
+    服务只绑 127.0.0.1，读的是与浏览器同机的剪贴板，等价于用户手动 Ctrl+V。
+    """
+    data = _clipboard_png()
+    if data is None:
+        raise HTTPException(400, "剪贴板里没有图片")
+    if len(data) > config.MAX_SHOT_MB * 1024 * 1024:
+        raise HTTPException(413, f"截图超过 {config.MAX_SHOT_MB} MB 上限")
+    ext = _sniff_ext(data[:64])
+    if ext is None:
+        raise HTTPException(400, "剪贴板图片格式不受支持")
+
+    task_id = uuid.uuid4().hex
+    job_dir = config.JOBS_DIR / task_id
+    job_dir.mkdir(parents=True, exist_ok=True)
+    input_path = job_dir / f"input{ext}"
+    try:
+        input_path.write_bytes(data)
+    except OSError as exc:
+        shutil.rmtree(job_dir, ignore_errors=True)
+        raise HTTPException(500, f"保存截图失败：{exc}")
+
+    name = f"剪贴板 {datetime.now():%H-%M-%S}{ext}"
+    task = _register_shot(job_dir, input_path, name)
     return {"ok": True, "shot": _summary(task)}
 
 

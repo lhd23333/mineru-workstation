@@ -4,6 +4,8 @@
 """
 from __future__ import annotations
 
+import io
+import os
 from pathlib import Path
 
 import pytest
@@ -211,3 +213,75 @@ def test_save_rejects_non_shot(client):
     resp = client.post(f"/api/shots/{task.id}/save",
                        json={"lang": "md", "content": "x"})
     assert resp.status_code == 404
+
+
+# ---------- 右键粘贴（服务端读取本机剪贴板） ----------
+
+def test_clipboard_creates_shot(client, monkeypatch):
+    monkeypatch.setattr(shots, "_clipboard_png", lambda: PNG_BYTES)
+    resp = client.post("/api/shots/clipboard")
+    assert resp.status_code == 200, resp.text
+    shot = resp.json()["shot"]
+    assert shot["status"] == "queued"
+    assert client.submitted == [shot["id"]]
+
+    task = store.get_task(shot["id"])
+    assert task.kind == "shot"
+    assert task.input_name.startswith("剪贴板 ")
+    assert task.input_name.endswith(".png")
+    assert Path(task.input_path).read_bytes() == PNG_BYTES
+    assert Path(task.input_path).name == "input.png"
+
+
+def test_clipboard_without_image(client, monkeypatch):
+    monkeypatch.setattr(shots, "_clipboard_png", lambda: None)
+    resp = client.post("/api/shots/clipboard")
+    assert resp.status_code == 400
+    assert "没有图片" in resp.json()["detail"]
+    assert client.submitted == []
+    assert list(config.JOBS_DIR.iterdir()) == []
+
+
+def test_clipboard_rejects_non_image_bytes(client, monkeypatch):
+    monkeypatch.setattr(shots, "_clipboard_png", lambda: b"not an image")
+    resp = client.post("/api/shots/clipboard")
+    assert resp.status_code == 400
+    assert list(config.JOBS_DIR.iterdir()) == []
+
+
+def test_clipboard_rejects_oversize(client, monkeypatch):
+    monkeypatch.setattr(shots, "_clipboard_png", lambda: PNG_BYTES)
+    monkeypatch.setattr(config, "MAX_SHOT_MB", 0)
+    resp = client.post("/api/shots/clipboard")
+    assert resp.status_code == 413
+    assert list(config.JOBS_DIR.iterdir()) == []
+
+
+def test_encode_png_converts_exotic_mode():
+    from PIL import Image
+
+    data = shots._encode_png(Image.new("CMYK", (8, 8)))
+    assert data.startswith(b"\x89PNG\r\n\x1a\n")
+    with Image.open(io.BytesIO(data)) as img:
+        assert img.mode == "RGB"
+
+
+def test_clipboard_png_reads_copied_image_file(tmp_path, monkeypatch):
+    pytest.importorskip("PIL")
+    if os.name != "nt":
+        pytest.skip("剪贴板读取仅 Windows")
+    from PIL import Image
+
+    src = tmp_path / "shot.png"
+    Image.new("RGB", (4, 4), (255, 0, 0)).save(src)
+    monkeypatch.setattr("PIL.ImageGrab.grabclipboard", lambda: [str(src)])
+    data = shots._clipboard_png()
+    assert data is not None and data.startswith(b"\x89PNG\r\n\x1a\n")
+
+
+def test_clipboard_png_without_image(monkeypatch):
+    pytest.importorskip("PIL")
+    if os.name != "nt":
+        pytest.skip("剪贴板读取仅 Windows")
+    monkeypatch.setattr("PIL.ImageGrab.grabclipboard", lambda: None)
+    assert shots._clipboard_png() is None

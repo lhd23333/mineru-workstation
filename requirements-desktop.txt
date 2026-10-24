@@ -2,6 +2,3 @@
 
 # 独立桌面窗口；Windows 使用系统 WebView2，不捆绑 Chromium。
 pywebview==6.2.1
-
-# 仅 tools/make-icon.py 生成 assets/workstation.ico 用，运行时不加载。
-pillow

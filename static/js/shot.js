@@ -745,6 +745,25 @@
     return null;
   }
 
+  /* ---------- 右键粘贴 ----------
+     右键事件不携带剪贴板数据，浏览器也不允许事件里同步读取剪贴板；
+     改由本机服务读取系统剪贴板（服务只绑 127.0.0.1，等价于用户自己 Ctrl+V）。 */
+  let clipboardBusy = false;
+
+  async function pasteClipboardImage() {
+    if (clipboardBusy) return;           // 连续右键只处理一次
+    clipboardBusy = true;
+    try {
+      const data = await WS.api('/api/shots/clipboard', { method: 'POST' });
+      await select(data.shot.id);
+      refreshList();                     // 立即把新记录画进历史
+    } catch (err) {
+      WS.toast('粘贴失败：' + err.message, 'err');
+    } finally {
+      clipboardBusy = false;
+    }
+  }
+
   /* ---------- 事件绑定 ---------- */
 
   document.addEventListener('paste', function (event) {
@@ -752,6 +771,13 @@
     if (!file) return;          // 纯文本等：保持浏览器默认粘贴
     event.preventDefault();
     uploadFile(file);
+  });
+
+  /* 页面任意处右键 = 粘贴剪贴板截图；放大看图时保留原生菜单（另存图片等） */
+  document.addEventListener('contextmenu', function (event) {
+    if (!viewer.root.classList.contains('hidden')) return;
+    event.preventDefault();
+    pasteClipboardImage();
   });
 
   els.pasteZone.addEventListener('click', function () { els.pasteZone.focus(); });
