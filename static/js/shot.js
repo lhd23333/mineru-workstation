@@ -80,10 +80,12 @@
   }
 
   function statusText(shot) {
+    const imgPending = shot.status === 'done' && shot.image_pending;
     switch (shot.status) {
       case 'queued': return '排队中';
       case 'running': return (shot.progress || 0) + '% · ' + (shot.stage || '转换中');
-      case 'done': return '完成' + (shot.elapsed_s != null ? ' · ' + shot.elapsed_s + ' s' : '');
+      case 'done': return (imgPending ? '完成 · 图片编译中'
+        : '完成' + (shot.elapsed_s != null ? ' · ' + shot.elapsed_s + ' s' : ''));
       case 'failed': return '失败';
       case 'cancelled': return '已终止';
       case 'interrupted': return '已中断';
@@ -118,12 +120,14 @@
 
   function historySignature(shot) {
     return [shot.status, shot.progress, shot.stage, shot.elapsed_s,
-            shot.snippet, shot.error, shot.tex_ok].join('|');
+            shot.snippet, shot.error, shot.tex_ok,
+            shot.image, shot.image_pending].join('|');
   }
 
   function detailSigOf(shot) {
     return [shot.status, shot.finished_at, shot.error, shot.elapsed_s,
-            shot.tex_ok, shot.snippet].join('|');
+            shot.tex_ok, shot.snippet, shot.image, shot.image_pending,
+            shot.image_error, shot.image_pages].join('|');
   }
 
   function buildRow(shot) {
@@ -218,7 +222,10 @@
       /* 轮询失败静默，等下一次 */
     } finally {
       listBusy = false;
-      const hasActive = state.shots.some(isActive);
+      // 有在途转换或后台编译图片时保持高频轮询，图片完成即自动出现
+      const hasActive = state.shots.some(function (shot) {
+        return isActive(shot) || shot.image_pending;
+      });
       scheduleList(hasActive ? ACTIVE_POLL_MS : IDLE_POLL_MS);
     }
   }
@@ -375,6 +382,11 @@
       els.imageCopy.classList.remove('hidden');
       els.imageDownload.classList.remove('hidden');
       els.imageRegenerate.classList.remove('hidden');
+      return;
+    }
+    if (shot.image_pending) {
+      // MD/TeX 先展示，图片在后台编译；完成后轮询会自动切换为预览
+      els.imageEmpty.textContent = '正在后台编译图片…（MD / TeX 已可查看）';
       return;
     }
     els.imageEmpty.textContent = shot.image_error || '尚未生成图片';

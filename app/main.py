@@ -35,6 +35,10 @@ async def lifespan(app: FastAPI):
     if interrupted:
         logger.info("启动时标记 %d 个在途任务为 interrupted（不自动重放，可手动重试）",
                     interrupted)
+    stale_images = store.clear_stale_image_pending()
+    if stale_images:
+        logger.info("启动时标记 %d 个截图任务的图片为待手动生成"
+                    "（上次退出时后台编译未完成）", stale_images)
     queue_runner.start_worker()
     logger.info("MinerU 文件工作站: %s", _ui_url())
     yield

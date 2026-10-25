@@ -134,3 +134,25 @@ def test_delete_task(isolated):
 def test_progress_cap_constant_sane():
     # 进度上限必须小于 100，保证"只有 done 才是 100"的语义
     assert 0 < PROGRESS_CAP < 100
+
+
+def test_clear_stale_image_pending(isolated):
+    """重启后悬挂的「图片编译中」要标成待手动生成，前端才不会一直等。"""
+    pending = _create(input_name="a.png", kind="shot")
+    store.update_task(pending.id, status=STATUS_DONE, progress=100,
+                      result={"tex_ok": True, "image": False,
+                              "image_pending": True})
+    generated = _create(input_name="b.png", kind="shot")
+    store.update_task(generated.id, status=STATUS_DONE, progress=100,
+                      result={"tex_ok": True, "image": True,
+                              "image_pending": False})
+    parse = _create(input_name="c.pdf")
+    store.update_task(parse.id, status=STATUS_DONE, progress=100,
+                      result={"image_pending": True})   # 非截图任务不处理
+
+    assert store.clear_stale_image_pending() == 1
+    stale = store.get_task(pending.id)
+    assert stale.result["image_pending"] is False
+    assert "生成图片" in stale.result["image_error"]
+    assert store.get_task(generated.id).result["image_pending"] is False
+    assert store.get_task(parse.id).result["image_pending"] is True

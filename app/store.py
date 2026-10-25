@@ -110,6 +110,32 @@ def update_task(task_id: str, **fields) -> None:
         conn.execute(f"UPDATE tasks SET {', '.join(sets)} WHERE id = ?", values)
 
 
+def clear_stale_image_pending() -> int:
+    """启动时调用：清理上次退出时仍在后台编译的截图图片。
+
+    这些任务本身已完成（MD/TeX 可用），但后台线程已随进程消失，图片不会
+    再补写；标成未生成并提示手动编译，否则前端会一直显示「图片编译中」。
+    """
+    with db.session() as conn:
+        rows = conn.execute(
+            "SELECT id, result_json FROM tasks "
+            "WHERE kind = 'shot' AND status = 'done' "
+            "AND result_json LIKE '%\"image_pending\": true%'").fetchall()
+    changed = 0
+    for row in rows:
+        try:
+            result = json.loads(row["result_json"] or "{}")
+        except ValueError:
+            continue
+        if not isinstance(result, dict) or not result.get("image_pending"):
+            continue
+        result["image_pending"] = False
+        result["image_error"] = "上次退出时图片尚未编译完成，点「生成图片」可重新编译"
+        update_task(row["id"], result=result)
+        changed += 1
+    return changed
+
+
 def mark_interrupted() -> int:
     """启动时调用：把在途（queued/running）任务标记为 interrupted。
 

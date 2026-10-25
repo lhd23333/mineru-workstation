@@ -7,8 +7,8 @@
   ``![Formula block]`` 图片占位，standard 21.7s 才输出可用 LaTeX；日常小截图
   常见 4~10s。用户已确认不做快速档切换。
 - TeX 是可选产物：pandoc 缺失/报错只写 ``tex_error``，任务仍算完成。
-- TeX 图片是可选产物（界面开关控制）：xelatex 编译失败只写 ``image_error``，
-  同样不影响任务完成。
+- TeX 图片不在本引擎内编译：解析完成即返回，图片由执行器在任务完成后异步
+  调度（见 ``queue_runner``），避免拖慢「先看到 MD/TeX」的主链路。
 - pandoc 的片段输出带着只在 standalone 模板里定义的宏（``\\tightlist``、
   ``\\pandocbounded``），直接贴进普通文档会编译失败，因此统一归一为标准 LaTeX。
 """
@@ -29,8 +29,6 @@ SHOT_TIER = "standard"
 # 进度分段（解析走 mineru_local 的 0..88，done 由执行器置 100）
 _P_TEX_START = 90
 _P_TEX_DONE = 96
-_P_IMAGE_START = 97
-_P_IMAGE_DONE = 99
 
 _PAGE_MARK_RE = re.compile(r"^\s*<!--\s*page\s+\d+\s+of\s+\d+\s*-->\s*$")
 _BLANK_RUN_RE = re.compile(r"\n{3,}")
@@ -119,16 +117,15 @@ def convert_to_dir(
     job_dir,
     *,
     tier: str = SHOT_TIER,
-    render_image: bool = False,
     progress_cb=None,
     cancel_check=None,
     poll_timeout: float = 600.0,
 ) -> dict:
     """识别截图并写入 job_dir：``result.md`` +（可选）``result.tex`` +
-    （可选）``tex_image.png`` + ``meta.json``。
+    ``meta.json``。
 
-    render_image=True 且生成了 TeX 时，把整段 TeX 编译成长图 PNG；图片是可选
-    产物，编译失败只写 ``image_error``，任务仍算完成。
+    TeX 图片（``tex_image.png``）由执行器在任务完成后的后台线程编译，本函数
+    只清掉上一次的旧图，不参与图片生成。
     progress_cb(percent, stage) 报告进度（0..PROGRESS_CAP，done 由调用方置 100）；
     cancel_check() 返回 True 时抛 ``MineruCancelled``（由执行器按取消处理）。
     """
@@ -165,31 +162,18 @@ def convert_to_dir(
     else:
         _report(progress_cb, _P_TEX_DONE, f"未生成 TeX：{tex_error}")
 
-    # 可选：把整段 TeX 编译为可预览/复制的长图（失败不影响任务完成）
-    image: dict = {}
-    image_error = ""
-    if render_image and tex:
-        _report(progress_cb, _P_IMAGE_START, "编译 TeX 图片")
-        try:
-            image = tex_image.render_to_png(
-                tex, job_dir, cancel_check=cancel_check)
-            _report(progress_cb, _P_IMAGE_DONE, "TeX 图片已生成")
-        except tex_image.TexImageCancelled:
-            raise mineru_local.MineruCancelled("任务已取消") from None
-        except tex_image.TexImageError as exc:
-            image_error = str(exc)
-            _report(progress_cb, _P_IMAGE_DONE, f"未生成图片：{exc}")
-
     meta.update({
         "md_chars": len(md),
         "snippet": make_snippet(md),
         "tex_ok": bool(tex),
         "tex_error": tex_error,
-        "image": bool(image.get("png")),
-        "image_error": image_error,
-        "image_pages": image.get("pages"),
-        "image_width": image.get("width"),
-        "image_height": image.get("height"),
+        # 图片字段的默认值；执行器按开关决定是否异步编译并改写这些字段
+        "image": False,
+        "image_pending": False,
+        "image_error": "",
+        "image_pages": None,
+        "image_width": None,
+        "image_height": None,
         "elapsed_s": round(time.time() - started, 1),
     })
     (job_dir / "meta.json").write_text(

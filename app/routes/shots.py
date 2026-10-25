@@ -11,7 +11,6 @@ from __future__ import annotations
 import io
 import os
 import shutil
-import threading
 import time
 import uuid
 from datetime import datetime
@@ -34,9 +33,6 @@ _MAX_SAVE_CHARS = 2_000_000
 _CLIPBOARD_TRIES = 3
 _CLIPBOARD_RETRY_S = 0.05
 _CLIPBOARD_FILE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
-
-# 手动生成图片串行化：连点多次时不并发跑 xelatex
-_image_lock = threading.Lock()
 
 
 class SaveShotPayload(BaseModel):
@@ -207,6 +203,7 @@ def _summary(task) -> dict:
         "tex_ok": res.get("tex_ok"),
         "tex_error": res.get("tex_error") or "",
         "image": bool(res.get("image")),
+        "image_pending": bool(res.get("image_pending")),
         "image_error": res.get("image_error") or "",
         "image_pages": res.get("image_pages"),
         "elapsed_s": res.get("elapsed_s"),
@@ -352,6 +349,7 @@ def save_shot(shot_id: str, payload: SaveShotPayload):
         # TeX 变了旧图片就作废：前端会提示用「生成图片」重新编译
         (Path(task.job_dir) / tex_image.OUTPUT_NAME).unlink(missing_ok=True)
         result["image"] = False
+        result["image_pending"] = False   # 后台若还在编译旧 TeX，写回时会被丢弃
         result["image_error"] = ""
         result["image_pages"] = None
         result["image_width"] = None
@@ -396,19 +394,15 @@ def create_shot_tex_image(shot_id: str):
     tex = tex_path.read_text(encoding="utf-8") if tex_path.is_file() else ""
     if not tex.strip():
         raise HTTPException(400, "没有 TeX 片段可编译")
-    if not _image_lock.acquire(timeout=60):
-        raise HTTPException(503, "图片生成排队中，请稍后重试")
     try:
-        try:
-            image = tex_image.render_to_png(tex, task.job_dir)
-        except tex_image.TexImageError as exc:
-            raise HTTPException(500, f"图片生成失败：{exc}")
-    finally:
-        _image_lock.release()
+        image = tex_image.render_to_png(tex, task.job_dir)   # 内部串行化
+    except tex_image.TexImageError as exc:
+        raise HTTPException(500, f"图片生成失败：{exc}")
 
     result = dict(task.result or {})
     result.update({
         "image": True,
+        "image_pending": False,
         "image_error": "",
         "image_pages": image.get("pages"),
         "image_width": image.get("width"),

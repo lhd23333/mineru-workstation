@@ -385,3 +385,31 @@ def test_save_tex_invalidates_image(client):
 def test_copy_image_requires_file(client):
     shot, _ = _done_shot(client)
     assert client.post(f"/api/shots/{shot['id']}/tex-image/copy").status_code == 404
+
+
+def test_summary_reports_image_pending(client):
+    """MD/TeX 已完成、图片后台编译中：列表与详情都要带 image_pending。"""
+    shot, _ = _done_shot(client)
+    store.update_task(shot["id"], result={
+        "tex_ok": True, "image": False, "image_pending": True,
+        "image_error": ""})
+    data = client.get(f"/api/shots/{shot['id']}").json()
+    assert data["shot"]["image_pending"] is True
+    assert data["shot"]["image"] is False
+    listed = client.get("/api/shots").json()["shots"]
+    assert listed[0]["image_pending"] is True
+
+
+def test_generate_tex_image_clears_pending(client, monkeypatch):
+    shot, job_dir = _done_shot(client)
+    store.update_task(shot["id"], result={
+        "tex_ok": True, "image": False, "image_pending": True})
+
+    def fake_render(tex, job, **kwargs):
+        (Path(job) / "tex_image.png").write_bytes(PNG_BYTES)
+        return {"png": "tex_image.png", "pages": 1, "width": 100, "height": 60}
+
+    monkeypatch.setattr(shots.tex_image, "render_to_png", fake_render)
+    resp = client.post(f"/api/shots/{shot['id']}/tex-image")
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["shot"]["image_pending"] is False

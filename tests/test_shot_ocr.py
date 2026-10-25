@@ -157,68 +157,31 @@ def _fake_tex(monkeypatch):
             returncode=0, stdout="\\section{标题}\n", stderr=""))
 
 
-def test_convert_to_dir_renders_tex_image(fake_engine, tmp_path, monkeypatch):
+def test_convert_to_dir_leaves_image_to_runner(fake_engine, tmp_path,
+                                               monkeypatch):
+    """图片编译已移到执行器后台池：引擎只清旧图，不自己编译。"""
     image, _ = fake_engine
     _fake_tex(monkeypatch)
-    calls = []
 
-    def fake_render(tex, job, **kwargs):
-        calls.append(tex)
-        (Path(job) / "tex_image.png").write_bytes(b"\x89PNG\r\n\x1a\n")
-        return {"png": "tex_image.png", "pages": 1, "width": 10, "height": 8}
+    def fail(*args, **kwargs):
+        raise AssertionError("引擎内不应再编译图片")
 
-    monkeypatch.setattr(shot_ocr.tex_image, "render_to_png", fake_render)
+    monkeypatch.setattr(shot_ocr.tex_image, "render_to_png", fail)
     job = tmp_path / "job"
-    meta = shot_ocr.convert_to_dir(image, job, render_image=True)
-    assert calls == ["\\section{标题}\n"]
-    assert meta["image"] is True
-    assert meta["image_pages"] == 1
-    assert meta["image_width"] == 10
-    assert meta["image_error"] == ""
-    assert (job / "tex_image.png").is_file()
-
-
-def test_convert_to_dir_image_failure_is_not_fatal(fake_engine, tmp_path,
-                                                   monkeypatch):
-    image, _ = fake_engine
-    _fake_tex(monkeypatch)
-
-    def boom(*args, **kwargs):
-        raise shot_ocr.tex_image.TexImageError("xelatex 编译失败：! Undefined")
-
-    monkeypatch.setattr(shot_ocr.tex_image, "render_to_png", boom)
-    meta = shot_ocr.convert_to_dir(image, tmp_path / "job", render_image=True)
+    meta = shot_ocr.convert_to_dir(image, job)
     assert meta["tex_ok"] is True
     assert meta["image"] is False
-    assert "xelatex" in meta["image_error"]
+    assert meta["image_pending"] is False
+    assert meta["image_error"] == ""
+    assert not (job / "tex_image.png").exists()
 
 
-def test_convert_to_dir_clears_stale_image_on_failure(fake_engine, tmp_path,
-                                                      monkeypatch):
+def test_convert_to_dir_clears_stale_image(fake_engine, tmp_path, monkeypatch):
     image, _ = fake_engine
     _fake_tex(monkeypatch)
     job = tmp_path / "job"
     job.mkdir()
     (job / "tex_image.png").write_bytes(b"old")
 
-    def boom(*args, **kwargs):
-        raise shot_ocr.tex_image.TexImageError("xelatex 编译失败")
-
-    monkeypatch.setattr(shot_ocr.tex_image, "render_to_png", boom)
-    meta = shot_ocr.convert_to_dir(image, job, render_image=True)
-    assert meta["image"] is False
+    shot_ocr.convert_to_dir(image, job)
     assert not (job / "tex_image.png").exists()   # 旧图不残留
-
-
-def test_convert_to_dir_skips_image_without_flag(fake_engine, tmp_path,
-                                                 monkeypatch):
-    image, _ = fake_engine
-    _fake_tex(monkeypatch)
-
-    def fail(*args, **kwargs):
-        raise AssertionError("关闭开关时不应编译图片")
-
-    monkeypatch.setattr(shot_ocr.tex_image, "render_to_png", fail)
-    meta = shot_ocr.convert_to_dir(image, tmp_path / "job")
-    assert meta["image"] is False
-    assert meta["image_error"] == ""

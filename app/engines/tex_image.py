@@ -15,6 +15,7 @@ from __future__ import annotations
 import os
 import re
 import subprocess
+import threading
 import time
 from pathlib import Path
 
@@ -47,12 +48,20 @@ _PREAMBLE = r"""\documentclass[12pt]{article}
 \setcounter{secnumdepth}{0}
 \setlength{\parindent}{0pt}
 \pagestyle{empty}
-\xeCJKDeclareCharClass{CJK}{"2460 -> "24FF}
+% pandoc 3.x 给无标题长表格输出 {\def\LTcaptype{none}...}，新版 longtable 会
+% 直接 \refstepcounter{none}；补一个占位计数器，否则报 No counter 'none' defined
+\newcounter{none}
+% 文本模式里的希腊字母（识别结果常见 π、θ）交给中文字体渲染，避免缺字
+\xeCJKDeclareCharClass{CJK}{"0370 -> "03FF, "2460 -> "24FF}
 \begin{document}
 """
 
 _ERROR_LINE_RE = re.compile(r"(?m)^! .*$")
 _PAGE_FILE_RE = re.compile(r"^page-(\d+)\.png$")
+
+# 同一时刻只允许一个编译：产物固定写在任务目录，后台编译与「重新生成」若并发
+# 会互相清空 build 目录。串行化代价可忽略（单张 2~5 秒）。
+_RENDER_LOCK = threading.Lock()
 
 
 class TexImageError(RuntimeError):
@@ -153,7 +162,20 @@ def render_to_png(
     """编译 TeX 片段并生成 ``tex_image.png``；返回图片信息 dict。
 
     失败抛 ``TexImageError``（消息可直接展示）；取消抛 ``TexImageCancelled``。
+    编译过程串行化：同一时刻只处理一张（见 ``_RENDER_LOCK``）。
     """
+    with _RENDER_LOCK:
+        return _render_to_png(
+            tex, job_dir, cancel_check=cancel_check, dpi=dpi)
+
+
+def _render_to_png(
+    tex: str,
+    job_dir,
+    *,
+    cancel_check=None,
+    dpi: int = DPI,
+) -> dict:
     job_dir = Path(job_dir).resolve()
     job_dir.mkdir(parents=True, exist_ok=True)
     xelatex = config.xelatex_exe()
