@@ -148,7 +148,7 @@
 
 {% block scripts %}
 <script>window.WORKSTATION_BOOTSTRAP_TASKS = {{ bootstrap_tasks | tojson }};</script>
-<script src="/static/js/workspace.js"></script>
-<script src="/static/js/tasks-panel.js"></script>
-<script src="/static/js/preview.js"></script>
+<script src="{{ static_url('js/workspace.js') }}"></script>
+<script src="{{ static_url('js/tasks-panel.js') }}"></script>
+<script src="{{ static_url('js/preview.js') }}"></script>
 {% endblock %}

@@ -41,6 +41,17 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="MinerU 文件工作站", lifespan=lifespan)
+
+
+@app.middleware("http")
+async def _static_cache_headers(request, call_next):
+    """静态资源每次都走条件请求：源码直跑时改前端不必清缓存。"""
+    response = await call_next(request)
+    if request.url.path.startswith("/static/"):
+        response.headers["Cache-Control"] = "no-cache"
+    return response
+
+
 app.mount("/static", StaticFiles(directory=str(config.BASE_DIR / "static")),
           name="static")
 app.include_router(pages.router)

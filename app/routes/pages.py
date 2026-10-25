@@ -10,6 +10,24 @@ router = APIRouter()
 templates = Jinja2Templates(directory=str(config.BASE_DIR / "templates"))
 
 
+def static_url(path: str) -> str:
+    """静态资源 URL 带文件版本号，避免 WebView2 / 浏览器继续用旧缓存。
+
+    源码直跑形态下改完前端无需重新打包，但静态资源没有内容哈希；用
+    mtime+size 做查询串即可让改过的文件在下次加载时必然重新拉取。
+    """
+    target = config.BASE_DIR / "static" / path
+    try:
+        st = target.stat()
+        version = f"{int(st.st_mtime)}-{st.st_size}"
+    except OSError:
+        version = "0"
+    return f"/static/{path}?v={version}"
+
+
+templates.env.globals["static_url"] = static_url
+
+
 @router.get("/")
 def index(request: Request):
     # 首屏防闪：任务列表内联进模板，前端先画一屏，再交给轮询增量更新
