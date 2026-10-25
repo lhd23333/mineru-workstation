@@ -60,7 +60,7 @@ def test_upload_creates_shot_task(client):
 
     task = store.get_task(shot["id"])
     assert task.kind == "shot"
-    assert task.params == {"tier": "standard"}
+    assert task.params == {"tier": "standard", "render_image": False}
     assert task.input_name == "截图.png"
     assert Path(task.input_path).parent == config.JOBS_DIR / shot["id"]
     assert Path(task.input_path).read_bytes() == PNG_BYTES
@@ -285,3 +285,103 @@ def test_clipboard_png_without_image(monkeypatch):
         pytest.skip("剪贴板读取仅 Windows")
     monkeypatch.setattr("PIL.ImageGrab.grabclipboard", lambda: None)
     assert shots._clipboard_png() is None
+
+
+# ---------- TeX 长图（开关 / 生成 / 复制） ----------
+
+def test_upload_passes_render_image_flag(client):
+    resp = client.post("/api/shots", files={
+        "file": ("截图.png", PNG_BYTES, "image/png")},
+        data={"render_image": "1"})
+    assert resp.status_code == 200, resp.text
+    task = store.get_task(resp.json()["shot"]["id"])
+    assert task.params["render_image"] is True
+
+
+def test_upload_defaults_render_image_off(client):
+    shot = _upload(client)
+    task = store.get_task(shot["id"])
+    assert task.params["render_image"] is False
+
+
+def test_clipboard_accepts_render_image(client, monkeypatch):
+    monkeypatch.setattr(shots, "_clipboard_png", lambda: PNG_BYTES)
+    resp = client.post("/api/shots/clipboard", json={"render_image": True})
+    assert resp.status_code == 200, resp.text
+    task = store.get_task(resp.json()["shot"]["id"])
+    assert task.params["render_image"] is True
+
+
+def test_clipboard_without_body_still_works(client, monkeypatch):
+    monkeypatch.setattr(shots, "_clipboard_png", lambda: PNG_BYTES)
+    resp = client.post("/api/shots/clipboard")
+    assert resp.status_code == 200, resp.text
+    task = store.get_task(resp.json()["shot"]["id"])
+    assert task.params["render_image"] is False
+
+
+def test_tex_image_served(client):
+    shot, job_dir = _done_shot(client)
+    (job_dir / "tex_image.png").write_bytes(PNG_BYTES)
+    resp = client.get(f"/api/shots/{shot['id']}/tex-image")
+    assert resp.status_code == 200
+    assert resp.headers["content-type"] == "image/png"
+    assert resp.headers["cache-control"] == "no-store"
+    assert resp.content == PNG_BYTES
+
+
+def test_tex_image_missing(client):
+    shot, _ = _done_shot(client)
+    assert client.get(f"/api/shots/{shot['id']}/tex-image").status_code == 404
+
+
+def test_detail_reports_image(client):
+    shot, job_dir = _done_shot(client)
+    (job_dir / "tex_image.png").write_bytes(PNG_BYTES)
+    store.update_task(shot["id"], result={"image": True, "image_pages": 2,
+                                         "image_width": 120, "image_height": 80})
+    data = client.get(f"/api/shots/{shot['id']}").json()
+    assert data["image"]["url"].endswith("/tex-image")
+    assert data["image"]["pages"] == 2
+    assert data["shot"]["image"] is True
+
+
+def test_generate_tex_image_endpoint(client, monkeypatch):
+    shot, job_dir = _done_shot(client)
+    calls = []
+
+    def fake_render(tex, job, **kwargs):
+        calls.append((tex, Path(job)))
+        (Path(job) / "tex_image.png").write_bytes(PNG_BYTES)
+        return {"png": "tex_image.png", "pages": 1, "width": 100, "height": 60}
+
+    monkeypatch.setattr(shots.tex_image, "render_to_png", fake_render)
+
+    resp = client.post(f"/api/shots/{shot['id']}/tex-image")
+    assert resp.status_code == 200, resp.text
+    assert calls and calls[0][0].startswith("\\section")
+    assert calls[0][1] == job_dir
+    data = resp.json()
+    assert data["shot"]["image"] is True
+    assert data["image"]["width"] == 100
+
+
+def test_generate_tex_image_requires_done(client):
+    shot = _upload(client)
+    assert client.post(f"/api/shots/{shot['id']}/tex-image").status_code == 400
+
+
+def test_save_tex_invalidates_image(client):
+    shot, job_dir = _done_shot(client)
+    (job_dir / "tex_image.png").write_bytes(PNG_BYTES)
+    store.update_task(shot["id"], result={"tex_ok": True, "image": True})
+    resp = client.post(f"/api/shots/{shot['id']}/save",
+                       json={"lang": "tex", "content": "\\textbf{新}\n"})
+    assert resp.status_code == 200
+    assert not (job_dir / "tex_image.png").exists()
+    assert resp.json()["shot"]["image"] is False
+
+
+def test_copy_image_requires_file(client):
+    shot, _ = _done_shot(client)
+    assert client.post(f"/api/shots/{shot['id']}/tex-image/copy").status_code == 404

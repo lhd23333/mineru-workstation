@@ -128,6 +128,7 @@ def _execute(task_id: str) -> None:
                 task.input_path,
                 task.job_dir,
                 tier=task.params.get("tier", shot_ocr.SHOT_TIER),
+                render_image=bool(task.params.get("render_image", False)),
                 progress_cb=progress_cb,
                 cancel_check=cancel_check,
             )

@@ -47,6 +47,9 @@ TOC_COLUMNS = (1, 2)
 COVER_EXTENSIONS = {".png", ".jpg", ".jpeg", ".pdf"}
 XELATEX_EXE_DEFAULT = (
     r"C:\Users\Lenovo\AppData\Local\Programs\MiKTeX\miktex\bin\x64\xelatex.exe")
+# MiKTeX 自带的 pdftoppm（PDF → PNG，截图 TeX 出图用）
+PDFTOPPM_EXE_DEFAULT = (
+    r"C:\Users\Lenovo\AppData\Local\Programs\MiKTeX\miktex\bin\x64\pdftoppm.exe")
 
 # ---------- 截图转代码：Markdown → LaTeX 片段（pandoc） ----------
 PANDOC_EXE_DEFAULT = r"C:\Users\Lenovo\AppData\Local\Pandoc\pandoc.exe"
@@ -130,6 +133,22 @@ def xelatex_exe() -> str | None:
     if Path(XELATEX_EXE_DEFAULT).exists():
         return XELATEX_EXE_DEFAULT
     return shutil.which("xelatex")
+
+
+def pdftoppm_exe() -> str | None:
+    """定位 pdftoppm（PDF → PNG，截图 TeX 出图用）：环境变量 > xelatex 同目录 >
+    默认 MiKTeX 路径 > PATH。"""
+    env = os.environ.get("WORKSTATION_PDFTOPPM")
+    if env:
+        return env
+    xelatex = xelatex_exe()
+    if xelatex:
+        sibling = Path(xelatex).with_name("pdftoppm.exe")
+        if sibling.is_file():
+            return str(sibling)
+    if Path(PDFTOPPM_EXE_DEFAULT).exists():
+        return PDFTOPPM_EXE_DEFAULT
+    return shutil.which("pdftoppm")
 
 
 def pandoc_exe() -> str | None:

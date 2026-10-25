@@ -29,15 +29,28 @@
     dirty: document.getElementById('code-dirty'),
     saveBtn: document.getElementById('btn-code-save'),
     revertBtn: document.getElementById('btn-code-revert'),
+    renderInput: document.getElementById('render-image-input'),
+    imagePanel: document.getElementById('tex-image-panel'),
+    imageView: document.getElementById('tex-image-view'),
+    imageEl: document.getElementById('tex-result-image'),
+    imageMeta: document.getElementById('tex-image-meta'),
+    imageEmpty: document.getElementById('tex-image-empty'),
+    imageGenerate: document.getElementById('btn-image-generate'),
+    imageRegenerate: document.getElementById('btn-image-regenerate'),
+    imageCopy: document.getElementById('btn-image-copy'),
+    imageDownload: document.getElementById('btn-image-download'),
   };
 
   const state = {
     selectedId: null,
     shots: [],
-    detail: null,      // { shot, md, tex }
+    detail: null,      // { shot, md, tex, image }
     detailSig: '',
-    lang: 'md',
+    lang: 'md',        // md | tex | image
+    renderImage: false, // 解析完成后自动把 TeX 编译成长图
   };
+
+  const RENDER_IMAGE_KEY = 'ws.shot.renderImage';
 
   let pendingUrl = null;   // 上传中的本地预览（object URL）
   let uploadSeq = 0;
@@ -83,6 +96,22 @@
     if (status === 'failed') return 'dot-err';
     if (status === 'running' || status === 'queued') return 'dot-run';
     return 'dot-unknown';
+  }
+
+  /* ---------- 编译图片开关 ---------- */
+
+  function loadRenderImage() {
+    try { return localStorage.getItem(RENDER_IMAGE_KEY) === '1'; }
+    catch (err) { return false; }
+  }
+
+  function saveRenderImage(on) {
+    try { localStorage.setItem(RENDER_IMAGE_KEY, on ? '1' : '0'); }
+    catch (err) { /* 隐私模式 / 禁用存储时忽略 */ }
+  }
+
+  function imageTab() {
+    return els.tabs.querySelector('[data-lang="image"]');
   }
 
   /* ---------- 历史列表 ---------- */
@@ -249,6 +278,7 @@
   function updateCodeHint() {
     const detail = state.detail;
     if (!detail) { els.codeHint.textContent = ''; els.codeHint.title = ''; return; }
+    if (state.lang === 'image') { els.codeHint.textContent = ''; els.codeHint.title = ''; return; }
     const shot = detail.shot;
     const text = els.code.value;
     if (state.lang === 'tex') {
@@ -279,17 +309,23 @@
 
   function renderCode() {
     const detail = state.detail;
-    const editable = !!detail && detail.shot.status === 'done';
-    const draft = state.selectedId ? drafts.get(draftKey()) : undefined;
-    applyEditorText(draft !== undefined ? draft : originalText());
+    const isImage = state.lang === 'image';
+    const editable = !!detail && detail.shot.status === 'done' && !isImage;
+    const draft = state.selectedId && !isImage ? drafts.get(draftKey()) : undefined;
+    applyEditorText(draft !== undefined ? draft : (isImage ? '' : originalText()));
     els.code.disabled = !editable;
     els.code.readOnly = !editable;
+    els.code.classList.toggle('hidden', isImage);
+    els.imagePanel.classList.toggle('hidden', !isImage);
     updateDirtyUI();
     updateCodeHint();
+    if (isImage) updateImagePanel();
   }
 
   /* 没有可显示的记录（加载中 / 上传中）时清空并锁住编辑区 */
   function resetEditor(hint) {
+    els.code.classList.remove('hidden');
+    els.imagePanel.classList.add('hidden');
     applyEditorText('');
     els.code.disabled = true;
     els.code.readOnly = true;
@@ -298,6 +334,125 @@
     els.dirty.classList.add('hidden');
     els.saveBtn.classList.add('hidden');
     els.revertBtn.classList.add('hidden');
+  }
+
+  /* ---------- TeX 长图：预览 / 生成 / 复制 / 下载 ---------- */
+
+  let generating = false;
+
+  function updateImagePanel() {
+    const detail = state.detail;
+    const shot = detail && detail.shot;
+    const image = detail && detail.image;
+    els.imageEl.classList.add('hidden');
+    els.imageEmpty.classList.remove('hidden');
+    els.imageMeta.textContent = '';
+    els.imageCopy.classList.add('hidden');
+    els.imageDownload.classList.add('hidden');
+    els.imageGenerate.classList.add('hidden');
+    els.imageRegenerate.classList.add('hidden');
+    if (!shot) return;
+    if (shot.status !== 'done') {
+      els.imageEmpty.textContent = isActive(shot)
+        ? (shot.stage || '转换中…') : '转换尚未完成';
+      return;
+    }
+    if (!detail.tex) {
+      els.imageEmpty.textContent = shot.tex_error || '本次没有 TeX 片段，无法生成图片';
+      return;
+    }
+    if (image) {
+      const url = image.url;
+      if (els.imageEl.getAttribute('src') !== url) els.imageEl.src = url;
+      els.imageEl.classList.remove('hidden');
+      els.imageEmpty.classList.add('hidden');
+      const parts = [];
+      if (image.pages) parts.push(image.pages + ' 页');
+      if (image.width && image.height) {
+        parts.push(image.width + ' × ' + image.height + ' px');
+      }
+      els.imageMeta.textContent = parts.join(' · ');
+      els.imageCopy.classList.remove('hidden');
+      els.imageDownload.classList.remove('hidden');
+      els.imageRegenerate.classList.remove('hidden');
+      return;
+    }
+    els.imageEmpty.textContent = shot.image_error || '尚未生成图片';
+    els.imageGenerate.classList.remove('hidden');
+  }
+
+  async function generateImage() {
+    if (generating) return;
+    const id = state.selectedId;
+    if (!id || !state.detail) return;
+    generating = true;
+    els.imageGenerate.disabled = true;
+    els.imageRegenerate.disabled = true;
+    const label = els.imageGenerate.textContent;
+    els.imageGenerate.textContent = '生成中…';
+    els.imageEmpty.textContent = '正在编译 TeX…';
+    els.imageEmpty.classList.remove('hidden');
+    try {
+      const data = await WS.postJSON('/api/shots/' + id + '/tex-image', {});
+      if (state.selectedId === id && state.detail) {
+        state.detail.shot = data.shot;
+        state.detail.image = data.image || null;
+        state.detailSig = detailSigOf(data.shot);   // 防止轮询拿旧详情覆盖
+        updateDetailHead(data.shot);
+        renderCode();
+      }
+      WS.toast('TeX 图片已生成', 'ok');
+    } catch (err) {
+      WS.toast(err.message, 'err');
+      if (state.selectedId === id) updateImagePanel();
+    } finally {
+      generating = false;
+      els.imageGenerate.disabled = false;
+      els.imageRegenerate.disabled = false;
+      els.imageGenerate.textContent = label;
+    }
+  }
+
+  async function copyImage() {
+    const image = state.detail && state.detail.image;
+    if (!image) { WS.toast('图片尚未生成', 'err'); return; }
+    // 首选本机服务写系统剪贴板：与右键粘贴共用 Windows 剪贴板链路；
+    // 浏览器 Clipboard API 在部分 WebView2 环境会"成功"返回但实际未写入。
+    try {
+      await WS.postJSON('/api/shots/' + state.selectedId + '/tex-image/copy', {});
+      WS.toast('图片已复制到剪贴板', 'ok');
+      return;
+    } catch (err) {
+      /* 非本机 / 非 Windows / 接口不可用：回退浏览器 Clipboard API */
+    }
+    try {
+      const resp = await fetch(image.url, { cache: 'no-store' });
+      if (!resp.ok) throw new Error('读取图片失败（HTTP ' + resp.status + '）');
+      const blob = await resp.blob();
+      if (!(navigator.clipboard && window.ClipboardItem)) {
+        throw new Error('当前环境不支持复制图片');
+      }
+      await navigator.clipboard.write([
+        new ClipboardItem({ 'image/png': blob }),
+      ]);
+      WS.toast('图片已复制到剪贴板', 'ok');
+    } catch (err) {
+      WS.toast('复制图片失败：' + err.message, 'err');
+    }
+  }
+
+  function downloadImage() {
+    const image = state.detail && state.detail.image;
+    if (!image) return;
+    const shot = state.detail.shot;
+    const stem = String(shot.created_at || '').slice(0, 19)
+      .replace(/[-:T ]/g, '').slice(0, 12);
+    const link = document.createElement('a');
+    link.href = image.url;
+    link.download = 'tex-image' + (stem ? '-' + stem : '') + '.png';
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
   }
 
   /* 编辑后同步内存草稿：与识别原文一致即视为"没有修改" */
@@ -387,6 +542,7 @@
 
   function setLang(lang) {
     if (lang === 'tex' && !(state.detail && state.detail.tex)) return;
+    if (lang === 'image' && !(state.detail && state.detail.tex)) return;
     state.lang = lang;
     applyTabState();
     renderCode();
@@ -396,8 +552,11 @@
     els.actions.textContent = '';
     if (!shot) return;
     if (shot.status === 'done' && state.detail && (state.detail.md || state.detail.tex)) {
-      const copy = WS.iconButton('i-copy', '复制当前代码');
-      copy.addEventListener('click', copyCode);
+      const copy = WS.iconButton('i-copy', '复制当前内容');
+      copy.addEventListener('click', function () {
+        if (state.lang === 'image') copyImage();
+        else copyCode();
+      });
       els.actions.appendChild(copy);
     }
     if (isActive(shot)) {
@@ -431,7 +590,14 @@
     const texTab = els.tabs.querySelector('[data-lang="tex"]');
     texTab.disabled = !data.tex;
     texTab.title = data.tex ? '' : (shot.tex_error || '本次未生成 TeX');
-    if (state.lang === 'tex' && !data.tex) state.lang = 'md';
+    const imgTab = imageTab();
+    imgTab.disabled = !data.tex;
+    imgTab.title = data.tex
+      ? '把整段 TeX 编译成长图，可预览 / 复制 / 下载'
+      : (shot.tex_error || '本次未生成 TeX');
+    if ((state.lang === 'tex' || state.lang === 'image') && !data.tex) {
+      state.lang = 'md';
+    }
     applyTabState();
     renderCode();
     renderActions(shot);
@@ -481,6 +647,9 @@
     els.imageCaption.textContent = '';
     resetEditor('');
     els.tabs.querySelector('[data-lang="tex"]').disabled = true;
+    const imgTab = imageTab();
+    imgTab.disabled = true;
+    imgTab.title = '';
     applyTabState();
     rows.forEach(function (row) { row.classList.remove('is-active'); });
   }
@@ -693,6 +862,9 @@
     els.imageCaption.textContent = '待上传截图';
     resetEditor('上传完成后自动开始转换');
     els.tabs.querySelector('[data-lang="tex"]').disabled = true;
+    const imgTab = imageTab();
+    imgTab.disabled = true;
+    imgTab.title = '';
     applyTabState();
   }
 
@@ -708,6 +880,7 @@
     showPending(url);
     const form = new FormData();
     form.append('file', file, '截图' + extFromType(file.type));
+    form.append('render_image', state.renderImage ? '1' : '0');
     try {
       const resp = await fetch('/api/shots', { method: 'POST', body: form });
       let data = null;
@@ -754,7 +927,11 @@
     if (clipboardBusy) return;           // 连续右键只处理一次
     clipboardBusy = true;
     try {
-      const data = await WS.api('/api/shots/clipboard', { method: 'POST' });
+      const data = await WS.api('/api/shots/clipboard', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ render_image: state.renderImage }),
+      });
       await select(data.shot.id);
       refreshList();                     // 立即把新记录画进历史
     } catch (err) {
@@ -803,6 +980,22 @@
   els.saveBtn.addEventListener('click', saveCode);
   els.revertBtn.addEventListener('click', revertCode);
 
+  els.renderInput.addEventListener('change', function () {
+    state.renderImage = !!els.renderInput.checked;
+    saveRenderImage(state.renderImage);
+    WS.toast(state.renderImage
+      ? '已开启：解析完成后自动编译 TeX 图片'
+      : '已关闭：解析完成后不再自动编译图片', 'ok');
+  });
+
+  els.imageGenerate.addEventListener('click', generateImage);
+  els.imageRegenerate.addEventListener('click', generateImage);
+  els.imageCopy.addEventListener('click', copyImage);
+  els.imageDownload.addEventListener('click', downloadImage);
+  els.imageEl.addEventListener('click', function () {
+    viewerOpen(els.imageEl.getAttribute('src'));
+  });
+
   /* 页面隐藏时停掉高频轮询，回来立即刷新 */
   document.addEventListener('visibilitychange', function () {
     if (!document.hidden) refreshList();
@@ -820,8 +1013,13 @@
     revertCode: revertCode,
     viewerOpen: viewerOpen,
     viewerClose: viewerClose,
+    generateImage: generateImage,
+    copyImage: copyImage,
+    downloadImage: downloadImage,
   };
 
+  state.renderImage = loadRenderImage();
+  els.renderInput.checked = state.renderImage;
   bindViewer();
   clearDetail();
   refreshList();

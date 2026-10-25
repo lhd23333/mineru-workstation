@@ -2,6 +2,15 @@
 
 {% block title %}截图转代码 · MinerU 文件工作站{% endblock %}
 
+{% block toolbar_right %}
+<label class="switch" id="render-image-switch"
+       title="打开后，每次截图解析完成会自动把整段 TeX 编译成可预览/复制的长图（约多花 2~5 秒）">
+  <input type="checkbox" id="render-image-input">
+  <span class="switch-track"><span class="switch-thumb"></span></span>
+  <span class="switch-label">编译图片</span>
+</label>
+{% endblock %}
+
 {% block content %}
 <main class="shot-layout">
   <aside class="shot-side">
@@ -42,6 +51,9 @@
                   role="tab" aria-selected="true">MD</button>
           <button type="button" class="shot-tab" data-lang="tex"
                   role="tab" aria-selected="false">TeX</button>
+          <button type="button" class="shot-tab" data-lang="image"
+                  role="tab" aria-selected="false" disabled
+                  title="把整段 TeX 编译成长图，可预览 / 复制 / 下载">图片</button>
           <span class="shot-dirty hidden" id="code-dirty">未保存</span>
           <span class="spacer"></span>
           <button type="button" class="link-btn hidden" id="btn-code-revert"
@@ -52,6 +64,25 @@
         </div>
         <textarea class="shot-code" id="shot-code" spellcheck="false"
                   placeholder="转换完成后在这里显示与编辑代码"></textarea>
+        <div class="shot-image-result hidden" id="tex-image-panel">
+          <div class="shot-image-toolbar">
+            <span class="shot-image-meta" id="tex-image-meta"></span>
+            <span class="spacer"></span>
+            <button type="button" class="btn hidden" id="btn-image-generate">生成图片</button>
+            <button type="button" class="link-btn hidden" id="btn-image-regenerate">重新生成</button>
+            <button type="button" class="btn hidden" id="btn-image-copy">
+              <svg class="icon"><use href="#i-copy"/></svg>复制图片
+            </button>
+            <button type="button" class="btn hidden" id="btn-image-download">
+              <svg class="icon"><use href="#i-download"/></svg>下载 PNG
+            </button>
+          </div>
+          <div class="shot-image-view" id="tex-image-view">
+            <img class="shot-image-result-img hidden" id="tex-result-image"
+                 alt="TeX 编译结果" title="点击放大查看">
+            <p class="empty" id="tex-image-empty"></p>
+          </div>
+        </div>
       </div>
     </div>
 
