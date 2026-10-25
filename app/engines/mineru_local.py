@@ -58,6 +58,10 @@ _MIME_EXT = {"image/png": ".png", "image/jpeg": ".jpg",
 
 _PARSE_LOCK = threading.Lock()
 
+# 自动拉起 MinerU 后等待 /server/status 就绪的上限（秒）。
+# mineru server start 自身最多等 30s（SERVER_START_TIMEOUT_SEC），留余量。
+_AUTO_START_WAIT_S = 45.0
+
 logger = logging.getLogger(__name__)
 
 # 解析阶段的"预期时长"（秒）：用于把等待时间映射成渐近进度条。
@@ -157,6 +161,22 @@ def probe_server(base_url: str | None = None, timeout: float = 1.5) -> dict:
             "version": str(body.get("version") or ""), "error": ""}
 
 
+def _hidden_console_kwargs() -> dict:
+    """Windows 下给 mineru.exe 一个「隐藏的控制台」。
+
+    ``mineru server start`` 内部会再 Popen ``python -m mineru.doclib.app``，
+    且未传 CREATE_NO_WINDOW。若父进程完全没有控制台，Windows 会给这个孙进程
+    新建一个**可见**控制台窗口（用户看到黑窗弹出）。给 mineru.exe 一个隐藏
+    控制台后，孙进程继承同一窗口，全程无弹窗——CREATE_NO_WINDOW 做不到这点。
+    """
+    if os.name != "nt":
+        return {}
+    si = subprocess.STARTUPINFO()
+    si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    si.wShowWindow = subprocess.SW_HIDE
+    return {"startupinfo": si, "creationflags": subprocess.CREATE_NEW_CONSOLE}
+
+
 def server_action(action: str, timeout: float = 120.0) -> dict:
     """对本地 MinerU 服务执行 start/stop/restart（子进程调用 mineru.exe）。
 
@@ -174,9 +194,7 @@ def server_action(action: str, timeout: float = 120.0) -> dict:
         return {"ok": True, "action": action, "detail": "服务已在运行"}
     if action == "stop" and not available:
         return {"ok": True, "action": action, "detail": "服务本就未运行"}
-    kwargs: dict = {}
-    if os.name == "nt":
-        kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+    kwargs = _hidden_console_kwargs()
     try:
         proc = subprocess.run(
             [exe, "server", action], capture_output=True, text=True,
@@ -224,7 +242,7 @@ class MineruLocalClient:
 
         _report(progress_cb, 2, "检查服务状态")
         with _PARSE_LOCK:
-            self._ensure_server()
+            self._ensure_server(progress_cb, cancel_check)
             sha = self._submit(
                 pdf_path, page_range=page_range or "all",
                 poll_timeout=poll_timeout, poll_interval=poll_interval,
@@ -297,16 +315,39 @@ class MineruLocalClient:
         return (f"本地 MinerU 服务未运行（{self.base_url}）。请先启动：\n"
                 f'  & "{exe}" server start')
 
-    def _ensure_server(self) -> None:
-        """服务不可用时给出可执行的启动命令，而不是裸 ConnectionError。"""
+    def _server_ready(self) -> bool:
+        """轻量探测：服务在运行返回 True；连接失败/未就绪一律 False。"""
         try:
             with self._session() as session:
                 resp = session.get(self._url("/server/status"), timeout=(3, 10))
             body = resp.json() if resp.status_code == 200 else {}
-        except (requests.RequestException, ValueError) as exc:
-            raise MineruLocalError(self._not_running_hint()) from exc
-        if not body.get("running"):
-            raise MineruLocalError(self._not_running_hint())
+        except (requests.RequestException, ValueError):
+            return False
+        return bool(body.get("running"))
+
+    def _ensure_server(self, progress_cb=None, cancel_check=None) -> None:
+        """服务未运行时自动拉起（静默、隐藏控制台），就绪后返回。
+
+        拉起失败或等待超时才抛错，并附上可手动执行的启动命令。
+        """
+        if self._server_ready():
+            return
+        _report(progress_cb, 3, "启动 MinerU 服务…")
+        started = server_action("start")
+        if not started.get("ok"):
+            raise MineruLocalError(
+                "本地 MinerU 服务未运行，自动启动失败："
+                f"{started.get('detail') or '未知原因'}")
+        deadline = time.time() + _AUTO_START_WAIT_S
+        while time.time() < deadline:
+            _check_cancel(cancel_check)
+            if self._server_ready():
+                _report(progress_cb, 5, "MinerU 服务已就绪")
+                return
+            time.sleep(0.5)
+        raise MineruLocalError(
+            self._not_running_hint()
+            + f"\n（已尝试自动启动，但服务在 {int(_AUTO_START_WAIT_S)}s 内未就绪）")
 
     def _submit(self, pdf_path: Path, *, page_range: str, poll_timeout: float,
                 poll_interval: float, progress_cb, cancel_check) -> str:

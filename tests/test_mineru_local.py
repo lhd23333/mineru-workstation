@@ -1,18 +1,33 @@
 """mineru_local 进度估算纯函数测试：页数解析、按档位估算、渐近进度。
 
-这些函数只影响进度条观感，不影响解析正确性；但一旦写错会让长任务
-更早"看起来卡死"，所以单独锁住行为边界。
+还锁住「服务未运行时自动静默拉起」的行为（不依赖真实 MinerU）。
 """
 from __future__ import annotations
 
+import os
+import subprocess
+
 import pytest
 
+from app.engines import mineru_local as ml
 from app.engines.mineru_local import (
     _ease,
     _estimate_parse_seconds,
     _parse_page_count,
     _PARSE_EXPECTED_S,
 )
+
+
+@pytest.fixture()
+def client_no_sleep(monkeypatch):
+    """构造 MineruLocalClient，并把轮询 sleep 打桩为 0，避免拖慢测试。"""
+    monkeypatch.setattr(ml.time, "sleep", lambda _s: None)
+    return ml.MineruLocalClient()
+
+
+def _stub_ready(monkeypatch, client, states):
+    seq = iter(states)
+    monkeypatch.setattr(client, "_server_ready", lambda: next(seq))
 
 
 def test_parse_page_count_range():
@@ -73,3 +88,59 @@ def test_ease_creep_reserves_headroom_and_does_not_regress():
 def test_ease_creep_is_monotonic():
     values = [_ease(t, 240, 10, 78, creep=True) for t in range(0, 3600, 60)]
     assert all(a <= b for a, b in zip(values, values[1:]))
+
+
+# ---------- 服务自动拉起 ----------
+
+def test_ensure_server_skips_start_when_ready(monkeypatch, client_no_sleep):
+    calls = []
+    monkeypatch.setattr(client_no_sleep, "_server_ready", lambda: True)
+    monkeypatch.setattr(ml, "server_action",
+                        lambda action: calls.append(action) or {"ok": True})
+    client_no_sleep._ensure_server()
+    assert calls == []
+
+
+def test_ensure_server_auto_starts_and_waits(monkeypatch, client_no_sleep):
+    calls = []
+    _stub_ready(monkeypatch, client_no_sleep, [False, False, True])
+    monkeypatch.setattr(ml, "server_action",
+                        lambda action: calls.append(action) or {"ok": True})
+    stages = []
+    client_no_sleep._ensure_server(progress_cb=lambda p, s: stages.append((p, s)))
+    assert calls == ["start"]
+    assert any("启动 MinerU 服务" in s for _p, s in stages)
+
+
+def test_ensure_server_reports_start_failure(monkeypatch, client_no_sleep):
+    monkeypatch.setattr(client_no_sleep, "_server_ready", lambda: False)
+    monkeypatch.setattr(ml, "server_action",
+                        lambda action: {"ok": False, "detail": "端口被占用"})
+    with pytest.raises(ml.MineruLocalError, match="端口被占用"):
+        client_no_sleep._ensure_server()
+
+
+def test_ensure_server_times_out(monkeypatch, client_no_sleep):
+    monkeypatch.setattr(ml, "_AUTO_START_WAIT_S", 0.0)
+    monkeypatch.setattr(client_no_sleep, "_server_ready", lambda: False)
+    monkeypatch.setattr(ml, "server_action", lambda action: {"ok": True})
+    with pytest.raises(ml.MineruLocalError, match="未就绪"):
+        client_no_sleep._ensure_server()
+
+
+def test_ensure_server_is_cancellable(monkeypatch, client_no_sleep):
+    monkeypatch.setattr(ml, "_AUTO_START_WAIT_S", 30.0)
+    monkeypatch.setattr(client_no_sleep, "_server_ready", lambda: False)
+    monkeypatch.setattr(ml, "server_action", lambda action: {"ok": True})
+    with pytest.raises(ml.MineruCancelled):
+        client_no_sleep._ensure_server(cancel_check=lambda: True)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="仅 Windows 有关闭控制台参数")
+def test_hidden_console_kwargs_hide_window():
+    kwargs = ml._hidden_console_kwargs()
+    si = kwargs["startupinfo"]
+    assert si.dwFlags & subprocess.STARTF_USESHOWWINDOW
+    assert si.wShowWindow == subprocess.SW_HIDE
+    # 必须新建控制台（隐藏），而不是 CREATE_NO_WINDOW——否则孙进程会另建可见窗口
+    assert kwargs["creationflags"] == subprocess.CREATE_NEW_CONSOLE
