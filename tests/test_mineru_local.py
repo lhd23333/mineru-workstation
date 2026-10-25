@@ -25,11 +25,6 @@ def client_no_sleep(monkeypatch):
     return ml.MineruLocalClient()
 
 
-def _stub_ready(monkeypatch, client, states):
-    seq = iter(states)
-    monkeypatch.setattr(client, "_server_ready", lambda: next(seq))
-
-
 def test_parse_page_count_range():
     assert _parse_page_count("1-919") == 919
 
@@ -103,37 +98,72 @@ def test_ensure_server_skips_start_when_ready(monkeypatch, client_no_sleep):
 
 def test_ensure_server_auto_starts_and_waits(monkeypatch, client_no_sleep):
     calls = []
-    _stub_ready(monkeypatch, client_no_sleep, [False, False, True])
+    monkeypatch.setattr(client_no_sleep, "_server_ready", lambda: False)
+    monkeypatch.setattr(client_no_sleep, "_status_body", lambda: None)
+    waited = []
+    monkeypatch.setattr(client_no_sleep, "_wait_ready",
+                        lambda progress_cb, cancel_check, deadline: waited.append(deadline))
     monkeypatch.setattr(ml, "server_action",
                         lambda action: calls.append(action) or {"ok": True})
     stages = []
     client_no_sleep._ensure_server(progress_cb=lambda p, s: stages.append((p, s)))
     assert calls == ["start"]
+    assert len(waited) == 1
     assert any("启动 MinerU 服务" in s for _p, s in stages)
 
 
 def test_ensure_server_reports_start_failure(monkeypatch, client_no_sleep):
     monkeypatch.setattr(client_no_sleep, "_server_ready", lambda: False)
+    monkeypatch.setattr(client_no_sleep, "_status_body", lambda: None)
     monkeypatch.setattr(ml, "server_action",
                         lambda action: {"ok": False, "detail": "端口被占用"})
     with pytest.raises(ml.MineruLocalError, match="端口被占用"):
         client_no_sleep._ensure_server()
 
 
-def test_ensure_server_times_out(monkeypatch, client_no_sleep):
+def test_wait_ready_times_out(monkeypatch, client_no_sleep):
+    import time
     monkeypatch.setattr(ml, "_AUTO_START_WAIT_S", 0.0)
-    monkeypatch.setattr(client_no_sleep, "_server_ready", lambda: False)
-    monkeypatch.setattr(ml, "server_action", lambda action: {"ok": True})
+    monkeypatch.setattr(client_no_sleep, "_status_body", lambda: {"running": True})
     with pytest.raises(ml.MineruLocalError, match="未就绪"):
-        client_no_sleep._ensure_server()
+        client_no_sleep._wait_ready(None, None, deadline=time.time())
 
 
-def test_ensure_server_is_cancellable(monkeypatch, client_no_sleep):
-    monkeypatch.setattr(ml, "_AUTO_START_WAIT_S", 30.0)
-    monkeypatch.setattr(client_no_sleep, "_server_ready", lambda: False)
-    monkeypatch.setattr(ml, "server_action", lambda action: {"ok": True})
+def test_wait_ready_is_cancellable(monkeypatch, client_no_sleep):
+    import time
+    monkeypatch.setattr(client_no_sleep, "_status_body", lambda: {"running": True})
     with pytest.raises(ml.MineruCancelled):
-        client_no_sleep._ensure_server(cancel_check=lambda: True)
+        client_no_sleep._wait_ready(None, lambda: True, deadline=time.time() + 30)
+
+
+def test_wait_ready_reports_last_engine_error_on_timeout(monkeypatch, client_no_sleep):
+    import time
+    body = {"running": True, "parse_server": {"local": {
+        "healthy": False, "starting": False,
+        "error_code": "model_load_failed", "error_msg": "模型加载失败"}}}
+    monkeypatch.setattr(client_no_sleep, "_status_body", lambda: body)
+    monkeypatch.setattr(ml, "_AUTO_START_WAIT_S", 0.2)
+    with pytest.raises(ml.MineruLocalError, match="模型加载失败"):
+        client_no_sleep._wait_ready(None, None, deadline=time.time() + 0.2)
+
+
+def test_engine_ready_requires_healthy_and_not_starting():
+    assert ml._engine_ready(
+        {"parse_server": {"local": {"healthy": True, "starting": False}}})
+    assert not ml._engine_ready(
+        {"parse_server": {"local": {"healthy": True, "starting": True}}})
+    assert not ml._engine_ready(
+        {"parse_server": {"local": {"healthy": False, "starting": False}}})
+    assert not ml._engine_ready({"running": True})
+
+
+def test_server_ready_requires_engine(monkeypatch, client_no_sleep):
+    body = {"running": True,
+            "parse_server": {"local": {"healthy": False, "starting": True}}}
+    monkeypatch.setattr(client_no_sleep, "_status_body", lambda: body)
+    assert not client_no_sleep._server_ready()
+    body["parse_server"]["local"] = {"healthy": True, "starting": False}
+    assert client_no_sleep._server_ready()
 
 
 @pytest.mark.skipif(os.name != "nt", reason="仅 Windows 有关闭控制台参数")

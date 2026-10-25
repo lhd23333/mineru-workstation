@@ -12,14 +12,22 @@
   let busy = false;
 
   function render(status) {
-    dot.className = 'dot ' + (status.available ? 'dot-ok' : 'dot-err');
-    if (status.available) {
-      text.textContent = '运行中' + (status.version ? ' · v' + status.version : '');
-      text.title = 'MinerU 本地服务';
-    } else {
+    if (!status.available) {
+      dot.className = 'dot dot-err';
       text.textContent = '未运行';
       text.title = status.error || 'MinerU 本地服务未运行';
+      return;
     }
+    if (status.engine_ready === false) {
+      // doclib 已监听但解析引擎仍在预加载模型（冷启动约 40s）
+      dot.className = 'dot dot-run';
+      text.textContent = '运行中 · 引擎启动中…';
+      text.title = status.error || '解析引擎启动中，提交任务后会自动等待就绪';
+      return;
+    }
+    dot.className = 'dot dot-ok';
+    text.textContent = '运行中' + (status.version ? ' · v' + status.version : '');
+    text.title = 'MinerU 本地服务';
   }
 
   async function refresh() {

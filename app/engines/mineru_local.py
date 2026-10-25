@@ -58,9 +58,12 @@ _MIME_EXT = {"image/png": ".png", "image/jpeg": ".jpg",
 
 _PARSE_LOCK = threading.Lock()
 
-# 自动拉起 MinerU 后等待 /server/status 就绪的上限（秒）。
-# mineru server start 自身最多等 30s（SERVER_START_TIMEOUT_SEC），留余量。
-_AUTO_START_WAIT_S = 45.0
+# 自动拉起 MinerU 后等待「doclib + 解析引擎」就绪的上限（秒）。
+# mineru server start 自身最多等 30s（SERVER_START_TIMEOUT_SEC）只到 doclib
+# 可响应；它管理的 parse-server（standard 档 --preload-models）实测还要
+# ≈40s 才能 healthy，且冷启动失败时 doclib 会自动重启（最多 3 次），
+# 故留出一次重启 + 预加载的余量。
+_AUTO_START_WAIT_S = 180.0
 
 logger = logging.getLogger(__name__)
 
@@ -140,10 +143,22 @@ def _estimate_parse_seconds(pages: int | None, tier: str) -> float:
     return base + per_page * pages
 
 
+def _engine_ready(body: dict) -> bool:
+    """doclib 状态体中 parse-server 是否可接解析（healthy 且不在启动中）。
+
+    ``running`` 只代表 doclib 自身在监听；刚启动时它管理的 parse-server
+    仍在加载模型（实测 standard 档 ≈40s），此时提交会得到
+    ``engine_unavailable``（本次用户报障根因）。
+    """
+    local = ((body.get("parse_server") or {}).get("local") or {})
+    return bool(local.get("healthy")) and not bool(local.get("starting"))
+
+
 def probe_server(base_url: str | None = None, timeout: float = 1.5) -> dict:
     """探测本地 MinerU 服务可用性——不抛异常，供状态条与提交前检查。
 
-    返回 ``{"available", "running", "version", "error"}``。
+    返回 ``{"available", "running", "engine_ready", "version", "error"}``。
+    ``available`` 仍表示 doclib 可连接；``engine_ready`` 才代表能立即解析。
     服务未启动时一般毫秒级返回（连接被拒），最坏在 timeout 秒内返回。
     """
     url = (base_url or config.MINERU_BASE_URL).rstrip("/")
@@ -152,13 +167,15 @@ def probe_server(base_url: str | None = None, timeout: float = 1.5) -> dict:
             resp = session.get(f"{url}/server/status", timeout=(1.0, timeout))
         body = resp.json() if resp.status_code == 200 else {}
     except (ValueError, OSError, requests.RequestException) as exc:
-        return {"available": False, "running": False, "version": "",
-                "error": f"本地 MinerU 服务未响应（{type(exc).__name__}）"}
+        return {"available": False, "running": False, "engine_ready": False,
+                "version": "", "error": f"本地 MinerU 服务未响应（{type(exc).__name__}）"}
     if not bool(body.get("running")):
-        return {"available": False, "running": False, "version": "",
-                "error": "本地 MinerU 服务未在运行"}
-    return {"available": True, "running": True,
-            "version": str(body.get("version") or ""), "error": ""}
+        return {"available": False, "running": False, "engine_ready": False,
+                "version": "", "error": "本地 MinerU 服务未在运行"}
+    ready = _engine_ready(body)
+    return {"available": True, "running": True, "engine_ready": ready,
+            "version": str(body.get("version") or ""),
+            "error": "" if ready else "解析引擎启动中…"}
 
 
 def _hidden_console_kwargs() -> dict:
@@ -315,42 +332,71 @@ class MineruLocalClient:
         return (f"本地 MinerU 服务未运行（{self.base_url}）。请先启动：\n"
                 f'  & "{exe}" server start')
 
-    def _server_ready(self) -> bool:
-        """轻量探测：服务在运行返回 True；连接失败/未就绪一律 False。"""
+    def _status_body(self) -> dict | None:
+        """GET /server/status；连接失败/非 JSON 返回 None。"""
         try:
             with self._session() as session:
                 resp = session.get(self._url("/server/status"), timeout=(3, 10))
-            body = resp.json() if resp.status_code == 200 else {}
+            return resp.json() if resp.status_code == 200 else {}
         except (requests.RequestException, ValueError):
-            return False
-        return bool(body.get("running"))
+            return None
+
+    def _server_ready(self) -> bool:
+        """doclib 在运行且解析引擎已就绪才返回 True。"""
+        body = self._status_body()
+        return bool(body and body.get("running") and _engine_ready(body))
+
+    def _wait_ready(self, progress_cb, cancel_check, *, deadline: float) -> None:
+        """轮询到 doclib + 解析引擎都就绪；超时则抛 MineruLocalError。
+
+        parse-server 的 ``error_code`` 不能当终态：doclib 会自动重启它
+        （max_restart_attempts=3），冷启动首次失败后重来一次通常就绪。
+        这里只记录最后一次错误，超时报错时一并给出。
+        """
+        last_note = -5
+        last_error = ""
+        while time.time() < deadline:
+            _check_cancel(cancel_check)
+            body = self._status_body()
+            if body and body.get("running") and _engine_ready(body):
+                _report(progress_cb, 5, "MinerU 服务已就绪")
+                return
+            local = ((body or {}).get("parse_server") or {}).get("local") or {}
+            if local.get("error_code"):
+                last_error = (f"{local.get('error_code')} "
+                              f"{local.get('error_msg') or ''}".strip())
+            waited = int(_AUTO_START_WAIT_S - (deadline - time.time()))
+            if waited - last_note >= 5:
+                last_note = waited
+                _report(progress_cb, 4, f"等待解析引擎就绪（已等 {waited}s）")
+            time.sleep(0.5)
+        hint = f"\n（最后一次错误：{last_error}）" if last_error else ""
+        raise MineruLocalError(
+            self._not_running_hint()
+            + f"\n（已尝试自动启动，但服务/解析引擎在 {int(_AUTO_START_WAIT_S)}s 内未就绪）"
+            + hint)
 
     def _ensure_server(self, progress_cb=None, cancel_check=None) -> None:
-        """服务未运行时自动拉起（静默、隐藏控制台），就绪后返回。
+        """服务未运行时自动拉起（静默、隐藏控制台），引擎就绪后返回。
 
-        拉起失败或等待超时才抛错，并附上可手动执行的启动命令。
+        拉起失败、引擎报错或等待超时才抛错，并附上可手动执行的启动命令。
         """
         if self._server_ready():
             return
-        _report(progress_cb, 3, "启动 MinerU 服务…")
-        started = server_action("start")
-        if not started.get("ok"):
-            raise MineruLocalError(
-                "本地 MinerU 服务未运行，自动启动失败："
-                f"{started.get('detail') or '未知原因'}")
         deadline = time.time() + _AUTO_START_WAIT_S
-        while time.time() < deadline:
-            _check_cancel(cancel_check)
-            if self._server_ready():
-                _report(progress_cb, 5, "MinerU 服务已就绪")
-                return
-            time.sleep(0.5)
-        raise MineruLocalError(
-            self._not_running_hint()
-            + f"\n（已尝试自动启动，但服务在 {int(_AUTO_START_WAIT_S)}s 内未就绪）")
+        body = self._status_body()
+        if not body or not body.get("running"):
+            _report(progress_cb, 3, "启动 MinerU 服务…")
+            started = server_action("start")
+            if not started.get("ok"):
+                raise MineruLocalError(
+                    "本地 MinerU 服务未运行，自动启动失败："
+                    f"{started.get('detail') or '未知原因'}")
+        self._wait_ready(progress_cb, cancel_check, deadline=deadline)
 
     def _submit(self, pdf_path: Path, *, page_range: str, poll_timeout: float,
-                poll_interval: float, progress_cb, cancel_check) -> str:
+                poll_interval: float, progress_cb, cancel_check,
+                engine_retried: bool = False) -> str:
         # PDF 必须显式传 page_range：省略时 doclib 按"默认前 10 页"解析，长文档
         # 被静默截断；图片等非 PDF 则相反——传 page_range 会被拒（400
         # page_range_invalid），省略即全文档解析。
@@ -405,9 +451,21 @@ class MineruLocalClient:
             failed = [p for p in mine if p.get("status") == "failed"]
             if failed:
                 p = failed[0]
+                code = str(p.get("error_code") or "")
+                # 引擎刚 healthy 时 doclib 仍可能报 not ready：等真正就绪后
+                # 重新提交一次（仅一次，避免 failed 记录不被重跑时死循环）。
+                if code == "engine_unavailable" and not engine_retried:
+                    _report(progress_cb, _P_SUBMIT, "解析引擎刚就绪，等待后重试…")
+                    self._wait_ready(progress_cb, cancel_check,
+                                     deadline=time.time() + _AUTO_START_WAIT_S)
+                    return self._submit(
+                        pdf_path, page_range=page_range,
+                        poll_timeout=poll_timeout, poll_interval=poll_interval,
+                        progress_cb=progress_cb, cancel_check=cancel_check,
+                        engine_retried=True)
                 raise MineruLocalError(
                     "本地 MinerU 解析失败：%s %s"
-                    % (p.get("error_code") or "", p.get("error_msg") or ""))
+                    % (code, p.get("error_msg") or ""))
             statuses = {int(p["id"]): str(p.get("status") or "")
                         for p in mine if p.get("id") is not None}
             if all(statuses.get(i) in ("done", "superseded") for i in ids):
