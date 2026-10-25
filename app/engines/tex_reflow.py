@@ -130,7 +130,7 @@ def reflow_to_dir(
         input_path, job_dir, page_range=pages or "all",
         progress_cb=parse_cb, cancel_check=cancel_check)
     _check_cancel(cancel_check)
-    result_json = _find_result_json(job_dir, meta)
+    result_json = find_result_json(job_dir, meta)
 
     # 2) 从原 PDF 裁剪插图（产出 images/图X.Y.png，供 json_to_tex 引用）
     _report(progress_cb, _P_IMAGES, "裁剪插图（页数多时较慢，请耐心）")
@@ -259,7 +259,7 @@ def _run(args: list[str], cwd: Path, timeout: float) -> tuple[int, str]:
     return proc.returncode, proc.stdout or ""
 
 
-def _find_result_json(job_dir: Path, meta: dict) -> Path:
+def find_result_json(job_dir: Path, meta: dict) -> Path:
     """定位 MinerU 结构化 JSON：优先 result.json，单分片兼容，多分片明确报错。"""
     primary = job_dir / "result.json"
     if primary.is_file():

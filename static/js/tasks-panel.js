@@ -30,6 +30,8 @@
       return params.mode === 'perpage' ? 'TeX·逐页' : 'TeX·整体';
     }
     if (task.kind === 'epub') return 'EPUB 转换';
+    if (task.kind === 'site') return '阅读站 HTML';
+    if (task.kind === 'splitmd') return '分章 MD';
     if (task.kind === 'nup') {
       return (params.cols || 2) + '×' + (params.rows || 3) + ' 缩印';
     }
@@ -102,34 +104,46 @@
     } else if (group === 'done') {
       const r = task.result || {};
       /* tex / epub 均产出 book.tex + book.pdf，共用同一组按钮（zip 仅逐页重排）；
-         缩印产出单个 PDF，复用「预览 / 下载 PDF」按钮但不带源码包按钮 */
+         缩印产出单个 PDF；site / splitmd 产出 zip（阅读站 / 分章 md） */
       const isBook = task.kind === 'tex' || task.kind === 'epub';
+      const isSite = task.kind === 'site';
+      const isSplit = task.kind === 'splitmd';
       const hasPdf = isBook || task.kind === 'nup';
       const perpage = task.kind === 'tex' &&
         (r.mode === 'perpage' || (task.params || {}).mode === 'perpage');
       tr.appendChild(td('cell-mono', r.elapsed_s != null ? r.elapsed_s + ' s' : '—'));
       tr.appendChild(td('cell-mono', hasPdf
         ? (r.pages != null ? r.pages + ' 页' : '—')
-        : ((r.image_count || 0) + ' 张')));
+        : ((isSite || isSplit)
+            ? (r.chapters != null ? r.chapters + ' 章' : '—')
+            : ((r.image_count || 0) + ' 张'))));
 
-      const preview = WS.iconButton('i-eye', hasPdf ? '预览 PDF（新窗口）' : '预览 Markdown');
+      const preview = WS.iconButton('i-eye',
+        hasPdf ? '预览 PDF（新窗口）' : isSite ? '预览阅读站（新窗口）' : '预览 Markdown');
       preview.addEventListener('click', function () {
         if (hasPdf && r.pdf) {
           window.open('/api/tasks/' + task.id + '/file/' + r.pdf, '_blank');
+        } else if (isSite) {
+          window.open('/api/tasks/' + task.id + '/file/site/index.html', '_blank');
         } else if (window.WSPreview) {
           window.WSPreview.open(task.id, task.input_name);
         }
       });
-      const download = WS.iconButton('i-download', hasPdf ? '下载 PDF' : '下载 Markdown');
+      const download = WS.iconButton('i-download',
+        hasPdf ? '下载 PDF'
+          : isSite ? '下载阅读站 zip'
+            : isSplit ? '下载分章 Markdown zip' : '下载 Markdown');
       download.addEventListener('click', function () {
         window.location.href = '/api/tasks/' + task.id + '/download'
-          + (hasPdf ? '?artifact=pdf' : '');
+          + (hasPdf ? '?artifact=pdf'
+            : (isSite || isSplit) ? '?artifact=zip' : '');
       });
       const folder = WS.iconButton('i-folder', '打开产物文件夹');
       folder.addEventListener('click', function () { revealTask(task); });
       const del = WS.iconButton('i-trash', '删除任务记录', 'danger');
       del.addEventListener('click', function () { removeTask(task); });
-      act.append(preview, download);
+      if (!isSplit) act.append(preview);
+      act.append(download);
       if (isBook) {
         const extra = WS.iconButton('i-file',
           perpage ? '下载逐页片段包（zip）' : '下载 TeX 源码');

@@ -34,9 +34,10 @@ class CreateTaskPayload(BaseModel):
     pages: str | None = None
     kind: str | None = None        # parse（默认，Markdown 解析）| tex（电子书 TeX 重排）
                                    # | epub（EPUB → TeX/PDF）| nup（缩印）
+                                   # | site（阅读站 HTML）| splitmd（分章 Markdown）
     tex_mode: str | None = None    # tex 任务：book（整体重排，默认）| perpage（逐页重排）
     toc_columns: int | None = None  # tex 任务：目录栏数 1=单栏（默认）/ 2=双栏
-    title: str | None = None       # tex / epub 任务：书名（可选，默认取文件名 / EPUB 元数据）
+    title: str | None = None       # tex / epub / site / splitmd 任务：书名（可选）
     author: str | None = None      # tex / epub 任务：作者（可选）
     cover_path: str | None = None  # tex 任务：封面图（须为上传目录内的图片，可选）
     photo_scan: bool | None = None  # tex 任务：启用黑白扫描化预处理（仅 PDF，可选）
@@ -125,6 +126,16 @@ def _validate_epub_params(payload: CreateTaskPayload, input_path: Path) -> dict:
     return {"title": title, "author": author}
 
 
+def _validate_site_params(payload: CreateTaskPayload, input_path: Path) -> dict:
+    """校验阅读站 / 分章 Markdown 任务参数：仅 PDF，书名可选（默认取文件名）。"""
+    if input_path.suffix.lower() != ".pdf":
+        raise HTTPException(400, "阅读站 / 分章 Markdown 仅支持 PDF 文件")
+    title = (payload.title or "").strip()
+    if len(title) > 120:
+        raise HTTPException(400, "书名过长（限 120 字以内）")
+    return {"title": title}
+
+
 # ---------- 基础 ----------
 
 @router.get("/ping")
@@ -178,7 +189,7 @@ def create_task(payload: CreateTaskPayload):
         raise HTTPException(400, f"文件不存在：{input_path.name}")
 
     kind = (payload.kind or "parse").strip().lower()
-    if kind not in ("parse", "tex", "epub", "nup"):
+    if kind not in ("parse", "tex", "epub", "nup", "site", "splitmd"):
         raise HTTPException(400, f"未知任务类型：{kind}")
     if kind == "nup":
         # 缩印线不经 MinerU 解析：不校验也不落 tier/pages
@@ -196,6 +207,8 @@ def create_task(payload: CreateTaskPayload):
         params = {"tier": tier, "pages": pages}
         if kind == "tex":
             params.update(_validate_tex_params(payload, input_path))
+        elif kind in ("site", "splitmd"):
+            params.update(_validate_site_params(payload, input_path))
         elif input_path.suffix.lower() == ".epub":
             # 防呆：上传目录已有 .epub 后，API 直调 parse 也给出明确指引
             raise HTTPException(400, "EPUB 文件请选择「EPUB → TeX/PDF」输出模式")
@@ -313,11 +326,29 @@ def download_task(task_id: str, artifact: str = ""):
         return _download_nup_artifact(task, artifact or "pdf")
     if task.kind in ("tex", "epub"):
         return _download_book_artifact(task, artifact or "pdf")
+    if task.kind in ("site", "splitmd"):
+        return _download_site_artifact(task, artifact or "zip")
     md_path = Path(task.job_dir) / "result.md"
     if not md_path.is_file():
         raise HTTPException(404, "产物文件缺失")
     name = (task.result or {}).get("md_name") or md_path.name
     return FileResponse(md_path, filename=name, media_type="text/markdown")
+
+
+def _download_site_artifact(task, artifact: str):
+    """阅读站 / 分章 md 产物下载：仅 zip（站点或分章目录的顶层内容）。"""
+    if artifact != "zip":
+        raise HTTPException(400, f"未知产物类型：{artifact}（可选 zip）")
+    job_dir = Path(task.job_dir)
+    res = task.result or {}
+    default_name = "site.zip" if task.kind == "site" else "md.zip"
+    target = job_dir / (res.get("zip") or default_name)
+    if not target.is_file():
+        raise HTTPException(404, "产物压缩包缺失")
+    base = _safe_stem(res.get("title") or Path(task.input_name).stem)
+    suffix = "_site" if task.kind == "site" else "_md"
+    return FileResponse(target, filename=f"{base}{suffix}.zip",
+                        media_type="application/zip")
 
 
 def _safe_stem(text: str) -> str:

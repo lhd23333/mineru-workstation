@@ -3,7 +3,7 @@
 > 把 PDF 变成真正可读的电子书 —— 基于本地 MinerU 的文档转换工作台。
 > 拖入 PDF，产出电纸书可读的 **EPUB / Markdown / TeX / 重排版**。
 
-**开发状态：M1 核心闭环可用**（拖入 PDF → 队列解析 → 实时进度 → 预览/下载），并新增**电子书 TeX 重排**（整体/逐页成书 PDF + 自定义封面 + 目录单/双栏）、**EPUB → TeX/PDF 转换**（上传 .epub 自动识别、LaTeX 直排并编译成书）、**缩印**（横板课件 → A4 每面 2/4/6 页、行优先，省纸打印）与**截图转代码**（Ctrl+V 或右键贴图 → Markdown + LaTeX 片段，原图对照、历史回看、代码可直接编辑保存，输出按个人排版习惯整理）。规划与设计见 `docs/`。
+**开发状态：M1 核心闭环可用**（拖入 PDF → 队列解析 → 实时进度 → 预览/下载），并新增**电子书 TeX 重排**（整体/逐页成书 PDF + 自定义封面 + 目录单/双栏）、**EPUB → TeX/PDF 转换**（上传 .epub 自动识别、LaTeX 直排并编译成书）、**缩印**（横板课件 → A4 每面 2/4/6 页、行优先，省纸打印）、**HTML 阅读站 / 分章 Markdown**（分章阅读 + 侧栏目录，复制还原 Markdown）与**截图转代码**（Ctrl+V 或右键贴图 → Markdown + LaTeX 片段，原图对照、历史回看、代码可直接编辑保存，输出按个人排版习惯整理）。规划与设计见 `docs/`。
 
 ---
 
@@ -30,6 +30,7 @@ PDF ──(MinerU 解析，保留结构/公式/表格)──▶ Markdown ──(
 | TeX 重排 | 上传 PDF → 电子书 TeX 重排（整体 / 逐页，默认整体）+ 目录栏数（单栏 / 双栏）+ 自定义封面（书名 / 作者 / 封面图）→ 成书 PDF | ✅ 可用（依赖 [scan2tex-tools](https://github.com/lhd23333/scan2tex-tools) 工具链） |
 | EPUB 转换 | 上传 .epub → 自动识别并锁定输出模式（书名 / 作者可覆盖元数据，留空用 EPUB 自带；自带封面自动使用）→ LaTeX 直排成书 PDF + TeX 源码 | ✅ 可用（依赖 [scan2tex-tools](https://github.com/lhd23333/scan2tex-tools) 工具链） |
 | 缩印 | 上传横板 PDF 课件 → 缩印为 A4 竖版（行优先、等比居中、内容不旋转，等高网格版式）→ 单 PDF，秒级完成；每面页数可选 2（1 列 × 2 行）/ 4（2×2）/ 6（2×3，默认）；可选「黑框」（每格描细黑线，默认不加） | ✅ 可用（依赖 [scan2tex-tools](https://github.com/lhd23333/scan2tex-tools) 工具链） |
+| 阅读站 / 分章 Markdown | 上传 PDF → MinerU 解析 → 阅读友好版 Markdown → 分章静态阅读站（HTML，侧栏目录、公式/正文可复制还原为 Markdown）或分章 md（`00-目录` + 每章一页，MarkText 打开文件夹阅读）→ zip 下载；由 VSCode 插件「电子书重排」右键触发（工作站界面暂未提供入口） | ✅ 可用（依赖 [scan2tex-tools](https://github.com/lhd23333/scan2tex-tools) 工具链 + pandoc） |
 | 截图转代码 | 在左侧粘贴框 Ctrl+V 贴图，或在页面任意处右键直接粘贴本机剪贴板截图（PNG / JPG / WebP，≤30 MB）→ 后台识别 → 右侧查看并直接编辑 Markdown 与 LaTeX 片段（原生文本编辑，Ctrl+S 保存）；原图与代码同屏，历史可回看 / 重试 / 删除；输出按习惯整理（行内公式统一 `\displaystyle`、微分 d 统一 `\mathrm{d}`） | ✅ 可用（依赖 MinerU 服务；TeX 片段需 pandoc；右键粘贴仅 Windows，需 Pillow〔已随 requirements 安装〕） |
 | M2 | 监控面板：MinerU 服务启停、GPU 显存、任务历史统计 | 规划 |
 | M3 | 输出链路：md→EPUB（目录/公式/图片）、md→TeX、扫描书→EPUB、k2pdfopt 重排 | 规划 |
@@ -39,7 +40,7 @@ PDF ──(MinerU 解析，保留结构/公式/表格)──▶ Markdown ──(
 
 - 核心：本地部署的 [MinerU](https://github.com/opendatalab/MinerU) 4.x（含本地 doclib 服务）
 - TeX 重排 / EPUB 转换 / 缩印（可选）：xelatex（MiKTeX / TeX Live，TeX 与 EPUB 编译用）+ [scan2tex-tools](https://github.com/lhd23333/scan2tex-tools) 工具链仓库（工具脚本与自带 `.venv`；作者本机开发仓为「影印书处理」，接口一致）；未配置时提交会给出可操作报错（路径见环境变量表）
-- 截图转代码（可选）：[pandoc](https://pandoc.org/) —— 生成 LaTeX 片段；未安装时只输出 Markdown，任务不会失败。右键粘贴由服务端读取本机系统剪贴板，目前仅 Windows 支持（Pillow 已在 requirements 中）
+- 截图转代码（可选）：[pandoc](https://pandoc.org/) —— 生成 LaTeX 片段；未安装时只输出 Markdown，任务不会失败。右键粘贴由服务端读取本机系统剪贴板，目前仅 Windows 支持（Pillow 已在 requirements 中）。阅读站生成同样依赖 pandoc（Markdown → 章节 HTML）
 - M3 起可选外部工具：Pandoc、Calibre（`ebook-convert`）、k2pdfopt、[pdf-craft](https://github.com/oomol-lab/pdf-craft)
 
 ## 快速开始

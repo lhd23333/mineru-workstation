@@ -1,4 +1,5 @@
-"""后台任务执行器：单 worker 线程串行执行解析 / TeX 重排 / EPUB 转换 / 缩印任务。
+"""后台任务执行器：单 worker 线程串行执行解析 / TeX 重排 / EPUB 转换 / 缩印 /
+阅读站 / 分章 Markdown 任务。
 
 - 单线程串行：8GB 显存 + MinerU 单租户，一次只跑一个解析
 - 取消：内存旗标；queued 任务被取到时直接置取消，running 任务由引擎在
@@ -13,7 +14,8 @@ import queue
 import threading
 
 from . import store
-from .engines import epub_tex, mineru_local, pdf_nup, shot_ocr, tex_reflow
+from .engines import (epub_tex, md_site, mineru_local, pdf_nup, shot_ocr,
+                      tex_reflow)
 from .models import (
     ACTIVE_STATUSES,
     STATUS_CANCELLED,
@@ -129,6 +131,17 @@ def _execute(task_id: str) -> None:
                 progress_cb=progress_cb,
                 cancel_check=cancel_check,
             )
+        elif task.kind in ("site", "splitmd"):
+            result = md_site.build_to_dir(
+                task.input_path,
+                task.job_dir,
+                fmt="html" if task.kind == "site" else "md",
+                tier=task.params.get("tier"),
+                pages=task.params.get("pages", "all"),
+                title=task.params.get("title"),
+                progress_cb=progress_cb,
+                cancel_check=cancel_check,
+            )
         elif task.kind == "parse":
             client = mineru_local.MineruLocalClient(tier=task.params.get("tier"))
             result = client.parse_to_dir(
@@ -144,7 +157,8 @@ def _execute(task_id: str) -> None:
                           stage="完成", result=result,
                           finished_at=store.now_iso())
         logger.info("任务完成: %s (%s)", task_id, task.input_name)
-    except (epub_tex.EpubTexCancelled, pdf_nup.PdfNupCancelled):
+    except (epub_tex.EpubTexCancelled, pdf_nup.PdfNupCancelled,
+            md_site.SiteBuildCancelled):
         # 本地链路，进程树已杀掉，无服务端缓存语义
         store.update_task(task_id, status=STATUS_CANCELLED, stage="已取消",
                           finished_at=store.now_iso())
