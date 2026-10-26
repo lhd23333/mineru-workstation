@@ -1,11 +1,13 @@
 """mineru_local 进度估算纯函数测试：页数解析、按档位估算、渐近进度。
 
-还锁住「服务未运行时自动静默拉起」的行为（不依赖真实 MinerU）。
+还锁住「服务未运行时自动静默拉起」的行为（不依赖真实 MinerU），以及
+分批解析的切批规则与拉取范围（2026-10-26 加入）。
 """
 from __future__ import annotations
 
 import os
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -83,6 +85,123 @@ def test_ease_creep_reserves_headroom_and_does_not_regress():
 def test_ease_creep_is_monotonic():
     values = [_ease(t, 240, 10, 78, creep=True) for t in range(0, 3600, 60)]
     assert all(a <= b for a, b in zip(values, values[1:]))
+
+
+# ---------- 分批解析 ----------
+
+def test_parse_page_numbers_expands_ranges():
+    assert ml._parse_page_numbers("1-3,5") == [1, 2, 3, 5]
+
+
+@pytest.mark.parametrize("value", [None, "", "all", "abc", "0-3", "3-1"])
+def test_parse_page_numbers_unparseable(value):
+    assert ml._parse_page_numbers(value) is None
+
+
+def test_split_page_ranges_aligns_to_batch():
+    pages = list(range(1, 131))
+    assert ml._split_page_ranges(pages, 64) == [
+        ("1-64", 64), ("65-128", 64), ("129-130", 2)]
+
+
+def test_split_page_ranges_keeps_gaps():
+    assert ml._split_page_ranges([1, 2, 3, 10, 11], 2) == [
+        ("1-2", 2), ("3", 1), ("10-11", 2)]
+
+
+def test_split_page_ranges_single_page():
+    assert ml._split_page_ranges([7], 64) == [("7", 1)]
+
+
+def test_plan_batches_uses_requested_range(client_no_sleep):
+    total, batches = client_no_sleep._plan_batches(Path("x.pdf"), "1-50")
+    assert total == 50
+    assert batches == [("1-50", 50)]
+
+
+def test_plan_batches_splits_large_requested_range(client_no_sleep):
+    total, batches = client_no_sleep._plan_batches(Path("x.pdf"), "1-200")
+    assert total == 200
+    assert [batch for batch, _pages in batches] == [
+        "1-64", "65-128", "129-192", "193-200"]
+
+
+def test_plan_batches_all_queries_page_count(monkeypatch, client_no_sleep):
+    monkeypatch.setattr(client_no_sleep, "_doc_page_count", lambda _p: 130)
+    total, batches = client_no_sleep._plan_batches(Path("x.pdf"), "all")
+    assert total == 130
+    assert [batch for batch, _pages in batches] == [
+        "1-64", "65-128", "129-130"]
+
+
+def test_plan_batches_falls_back_when_page_count_unknown(
+        monkeypatch, client_no_sleep):
+    monkeypatch.setattr(client_no_sleep, "_doc_page_count", lambda _p: None)
+    total, batches = client_no_sleep._plan_batches(Path("x.pdf"), "all")
+    assert total is None
+    assert batches == [("all", 0)]
+
+
+def test_fetch_markdown_passes_page_range(client_no_sleep, monkeypatch):
+    """拉取必须限定在本次解析范围，否则游标会请求未解析页段而 404。"""
+    calls = []
+
+    def fake_request(method, path, *, params=None, json=None, timeout=(5, 120)):
+        calls.append(dict(params or {}))
+        return {"content": "x", "next_request": {}}
+
+    monkeypatch.setattr(client_no_sleep, "_request", fake_request)
+    client_no_sleep._fetch_markdown(
+        "abc", progress_cb=None, cancel_check=None, page_range="1-50")
+    assert calls[0]["page_range"] == "1-50"
+
+
+def test_plan_percent_is_monotonic_and_bounded():
+    """分批进度必须单调：批完成点和下一批提交点都走同一映射，不能倒退。"""
+    plan = {"total_pages": 130}
+    values = [ml._plan_percent(plan, n) for n in range(0, 131, 5)]
+    assert all(a <= b for a, b in zip(values, values[1:]))
+    assert ml._plan_percent(plan, 0) == ml._P_SUBMIT
+    assert ml._plan_percent(plan, 130) == ml._P_PARSE_MAX
+    assert ml._plan_percent(plan, 999) == ml._P_PARSE_MAX
+    assert ml._plan_percent(None, 0) == ml._P_PARSE_MAX
+
+
+def test_page_set_to_range_merges_consecutive():
+    assert ml._page_set_to_range({1, 2, 3, 5, 8, 9}) == "1-3,5,8-9"
+
+
+def test_clip_cursor_range_stops_beyond_request():
+    # 只解析 1-50 时，服务端仍会按整书页数把游标推到 51-60
+    assert ml._clip_cursor_range("51-60", "1-50") is None
+
+
+def test_clip_cursor_range_clips_overlap():
+    assert ml._clip_cursor_range("41-60", "1-50") == "41-50"
+
+
+def test_clip_cursor_range_keeps_range_inside_request():
+    assert ml._clip_cursor_range("41-50", "1-50") == "41-50"
+
+
+def test_fetch_markdown_stops_when_cursor_leaves_request(
+        client_no_sleep, monkeypatch):
+    """服务端游标越过请求范围时，客户端应直接收工而不是 404 重试。"""
+    responses = [
+        {"content": "A", "next_request": {"page_range": "11-20"}},
+        {"content": "B", "next_request": {"page_range": "21-30"}},
+    ]
+    calls = []
+
+    def fake_request(method, path, *, params=None, json=None, timeout=(5, 120)):
+        calls.append(dict(params or {}))
+        return responses[len(calls) - 1]
+
+    monkeypatch.setattr(client_no_sleep, "_request", fake_request)
+    md = client_no_sleep._fetch_markdown(
+        "abc", progress_cb=None, cancel_check=None, page_range="1-20")
+    assert md == "AB"
+    assert len(calls) == 2       # 第二次游标 21-30 超出 1-20，不再发请求
 
 
 # ---------- 服务自动拉起 ----------

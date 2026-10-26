@@ -75,6 +75,16 @@ _PARSE_EXPECTED_S = 240.0  # 页数未知时的兜底（≈ 中位数文档）
 _TIER_S_PER_PAGE = {"flash": 0.8, "standard": 3.0, "advanced": 4.8}
 _TIER_BASE_S = {"flash": 15.0, "standard": 30.0, "advanced": 45.0}
 
+# 分批解析：parse-server 内部本就按 64 页窗口处理（日志实测
+# "window_size=64"），但 doclib 只在**整批**跑完时写一次 JSON。500+ 页整本
+# 提交时，中途任何中断（引擎重启 / 客户端超时）都会让已跑完的窗口作废——
+# 2026-10-25 的 511 页《数据结构》即因此白跑一小时。客户端按同一窗口大小
+# 切批，让每批独立落盘；重提时 doclib 会自动跳过已完成页段（parse_svc
+# request_parse step 1），断点续传由此成立。
+_BATCH_PAGES = 64              # 与服务端 window_size 对齐
+_BATCH_TIMEOUT_MIN = 600.0     # 单批最少等待（秒）
+_BATCH_TIMEOUT_PER_PAGE = 45.0  # 单批每页余量：扫描书实测 7~21s/页
+
 
 class MineruLocalError(RuntimeError):
     """本地 MinerU 服务或解析错误。消息面向用户，可直接进任务错误栏。"""
@@ -131,6 +141,105 @@ def _parse_page_count(page_range) -> int | None:
             continue
         return None
     return total or None
+
+
+def _parse_page_numbers(page_range) -> list[int] | None:
+    """把 "1-5,8,20-30" 展开成页号列表；"all"/无法解析时返回 None。"""
+    if not page_range:
+        return None
+    text = str(page_range).strip().lower()
+    if text in ("", "all", "r"):
+        return None
+    pages: list[int] = []
+    for part in text.split(","):
+        part = part.strip()
+        match = re.fullmatch(r"(\d+)\s*-\s*(\d+)", part)
+        if match:
+            lo, hi = int(match.group(1)), int(match.group(2))
+            if lo < 1 or hi < lo:
+                return None
+            pages.extend(range(lo, hi + 1))
+            continue
+        if part.isdigit():
+            number = int(part)
+            if number < 1:
+                return None
+            pages.append(number)
+            continue
+        return None
+    return pages or None
+
+
+def _split_page_ranges(pages: list[int],
+                       batch_pages: int) -> list[tuple[str, int]]:
+    """页号列表 → [(页码范围, 页数)]：连续段内按 batch_pages 切。
+
+    例：1..130 → [("1-64", 64), ("65-128", 64), ("129-130", 2)]
+    """
+    ordered = sorted(dict.fromkeys(pages))
+    batches: list[tuple[str, int]] = []
+    index = 0
+    total = len(ordered)
+    while index < total:
+        end = index
+        while end + 1 < total and ordered[end + 1] == ordered[end] + 1:
+            end += 1
+        lo = ordered[index]
+        while lo <= ordered[end]:
+            hi = min(ordered[end], lo + batch_pages - 1)
+            batches.append((f"{lo}-{hi}" if hi > lo else str(lo), hi - lo + 1))
+            lo = hi + 1
+        index = end + 1
+    return batches
+
+
+def _page_set_to_range(pages) -> str:
+    """页号集合 → "1-5,8" 形式（连续段合并），供 content 游标使用。"""
+    ordered = sorted(set(pages))
+    if not ordered:
+        return ""
+    parts: list[str] = []
+    start = prev = ordered[0]
+    for number in ordered[1:]:
+        if number == prev + 1:
+            prev = number
+            continue
+        parts.append(f"{start}-{prev}" if prev > start else str(start))
+        start = prev = number
+    parts.append(f"{start}-{prev}" if prev > start else str(start))
+    return ",".join(parts)
+
+
+def _plan_percent(plan: dict | None, pages_done: int) -> int:
+    """分批模式下把「已完成页数」映射到 [_P_SUBMIT, _P_PARSE_MAX]。
+
+    单批（plan=None）返回 _P_PARSE_MAX，保持旧语义。所有分批进度都必须
+    走这里，否则批内固定报 78%、下一批提交又跳回 10%，进度条会来回跳。
+    """
+    if not plan:
+        return _P_PARSE_MAX
+    total = max(1, int(plan.get("total_pages") or 0))
+    ratio = min(1.0, max(0.0, pages_done / total))
+    return _P_SUBMIT + int((_P_PARSE_MAX - _P_SUBMIT) * ratio)
+
+
+def _clip_cursor_range(next_range: str, allowed_range: str) -> str | None:
+    """把服务端给出的下一段页码范围裁到请求范围内；无交集返回 None。
+
+    doclib 的 content 游标在「本段未截断」时会完全忽略请求的 page_range，
+    按**整书页数**继续往后推（server.py `_next_content_request` 非 truncated
+    分支）。只解析前 N 页时，游标会越过 N 去请求未解析页段，得到
+    not_cached——2026-10-11 诊断、2026-10-26 复现的部分缓存缺陷。客户端
+    必须自己把游标夹回请求范围。
+    """
+    allowed = set(_parse_page_numbers(allowed_range) or [])
+    wanted = set(_parse_page_numbers(next_range) or [])
+    if not allowed or not wanted:
+        return next_range
+    clipped = wanted & allowed
+    if not clipped:
+        return None
+    return _page_set_to_range(clipped) if clipped != wanted else next_range
 
 
 def _estimate_parse_seconds(pages: int | None, tier: str) -> float:
@@ -260,13 +369,45 @@ class MineruLocalClient:
         _report(progress_cb, 2, "检查服务状态")
         with _PARSE_LOCK:
             self._ensure_server(progress_cb, cancel_check)
-            sha = self._submit(
-                pdf_path, page_range=page_range or "all",
-                poll_timeout=poll_timeout, poll_interval=poll_interval,
-                progress_cb=progress_cb, cancel_check=cancel_check)
+            total_pages, batches = self._plan_batches(
+                pdf_path, page_range or "all", progress_cb, cancel_check)
+            multi = len(batches) > 1
+            sha = ""
+            done_pages = 0
+            for index, (batch_range, batch_pages) in enumerate(batches, start=1):
+                _check_cancel(cancel_check)
+                if multi:
+                    # 单批超时按本批页数算，不再用整本的 3600s：一批最多
+                    # 64 页，卡住时能更快暴露，而不是让用户干等一小时。
+                    batch_timeout = max(
+                        _BATCH_TIMEOUT_MIN,
+                        batch_pages * _BATCH_TIMEOUT_PER_PAGE)
+                    plan = {
+                        "total_pages": total_pages or 0,
+                        "done_pages": done_pages,
+                        "batch_index": index,
+                        "batch_count": len(batches),
+                        "batch_pages": batch_pages,
+                        "expected_s": _estimate_parse_seconds(
+                            batch_pages, self.tier),
+                    }
+                else:
+                    batch_timeout = poll_timeout
+                    plan = None
+                sha = self._submit(
+                    pdf_path, page_range=batch_range,
+                    poll_timeout=batch_timeout, poll_interval=poll_interval,
+                    progress_cb=progress_cb, cancel_check=cancel_check,
+                    plan=plan)
+                done_pages += batch_pages
+                if multi:
+                    _report(progress_cb, _plan_percent(plan, done_pages),
+                            f"已解析 {done_pages}/{total_pages} 页"
+                            f"（第 {index}/{len(batches)} 批完成）")
             md = self._fetch_markdown(
                 sha, progress_cb=progress_cb, cancel_check=cancel_check,
-                poll_interval=poll_interval)
+                poll_interval=poll_interval,
+                page_range=page_range or "all")
             md, image_count = self._materialize_images(
                 md, job_dir, progress_cb=progress_cb, cancel_check=cancel_check)
 
@@ -277,6 +418,9 @@ class MineruLocalClient:
             "sha256": sha,
             "tier": self.tier,
             "page_range": page_range or "all",
+            "total_pages": total_pages,
+            "batch_count": len(batches),
+            "batch_ranges": [batch_range for batch_range, _ in batches],
             "md_name": name,
             "json_files": json_files,
             "image_count": image_count,
@@ -302,11 +446,12 @@ class MineruLocalClient:
         session.trust_env = False
         return session
 
-    def _request(self, method: str, path: str, *, params=None, json=None):
+    def _request(self, method: str, path: str, *, params=None, json=None,
+                 timeout=(5, 120)):
         try:
             with self._session() as session:
                 resp = session.request(method, self._url(path), params=params,
-                                       json=json, timeout=(5, 120))
+                                       json=json, timeout=timeout)
         except requests.RequestException as exc:
             raise MineruLocalError(
                 f"本地 MinerU 请求失败（{method} {path}）：{exc}") from exc
@@ -394,12 +539,55 @@ class MineruLocalClient:
                     f"{started.get('detail') or '未知原因'}")
         self._wait_ready(progress_cb, cancel_check, deadline=deadline)
 
+    def _doc_page_count(self, pdf_path: Path) -> int | None:
+        """向 doclib 要文档页数：``/docs/by-path`` 只做 ingest（读元数据入库），
+        不触发解析。拿不到时返回 None，调用方回退到整段解析。
+        """
+        try:
+            data = self._request("GET", "/docs/by-path",
+                                 params={"path": str(pdf_path)},
+                                 timeout=(5, 180))
+        except MineruLocalError as exc:
+            logger.info("读取页数失败（%s）：%s", pdf_path.name, exc)
+            return None
+        try:
+            count = int(data.get("page_count"))
+        except (TypeError, ValueError):
+            return None
+        return count if count > 0 else None
+
+    def _plan_batches(self, pdf_path: Path, page_range: str,
+                      progress_cb=None, cancel_check=None
+                      ) -> tuple[int | None, list[tuple[str, int]]]:
+        """规划解析批次，返回 (总页数, [(页码范围, 页数)])。
+
+        页数优先从请求范围解析；``all`` 时向 doclib 要（只 ingest 不解析）。
+        总页数不超过一批、或页数拿不到时，退化为单批（保持旧行为）。
+        """
+        text = (page_range or "all").strip() or "all"
+        pages = _parse_page_numbers(text)
+        total = len(pages) if pages else None
+        if pages is None:
+            _report(progress_cb, 6, "读取文档页数…")
+            count = self._doc_page_count(pdf_path)
+            if not count:
+                return None, [(text, 0)]
+            if count <= _BATCH_PAGES:
+                return count, [(text if text != "all" else f"1-{count}", count)]
+            return count, _split_page_ranges(list(range(1, count + 1)),
+                                             _BATCH_PAGES)
+        if len(pages) <= _BATCH_PAGES:
+            return total, [(text, len(pages))]
+        return total, _split_page_ranges(pages, _BATCH_PAGES)
+
     def _submit(self, pdf_path: Path, *, page_range: str, poll_timeout: float,
                 poll_interval: float, progress_cb, cancel_check,
-                engine_retried: bool = False) -> str:
+                engine_retried: bool = False, plan: dict | None = None) -> str:
         # PDF 必须显式传 page_range：省略时 doclib 按"默认前 10 页"解析，长文档
         # 被静默截断；图片等非 PDF 则相反——传 page_range 会被拒（400
         # page_range_invalid），省略即全文档解析。
+        base_pages = int(plan.get("done_pages") or 0) if plan else 0
+        batch_pages = int(plan.get("batch_pages") or 0) if plan else 0
         payload: dict = {"path": str(pdf_path), "tier": self.tier,
                          "force": False, "remote": False}
         if pdf_path.suffix.lower() == ".pdf":
@@ -409,7 +597,10 @@ class MineruLocalClient:
         if not sha:
             raise MineruLocalError(f"本地 MinerU 未返回文档哈希：{data}")
         if data.get("status") == "done":
-            _report(progress_cb, _P_PARSE_MAX, "命中缓存，直接取结果")
+            _report(progress_cb,
+                    _plan_percent(plan, base_pages + batch_pages)
+                    if plan else _P_PARSE_MAX,
+                    "命中缓存，直接取结果")
             return sha
 
         ids: list[int] = []
@@ -425,7 +616,9 @@ class MineruLocalClient:
             raise MineruLocalError(
                 f"本地 MinerU 未返回待解析任务（status={data.get('status')}）：{data}")
 
-        _report(progress_cb, _P_SUBMIT, "解析任务已提交")
+        _report(progress_cb,
+                _plan_percent(plan, base_pages) if plan else _P_SUBMIT,
+                "解析任务已提交")
         deadline = time.time() + max(30.0, float(poll_timeout))
         started = time.time()
         id_set = set(ids)
@@ -455,35 +648,55 @@ class MineruLocalClient:
                 # 引擎刚 healthy 时 doclib 仍可能报 not ready：等真正就绪后
                 # 重新提交一次（仅一次，避免 failed 记录不被重跑时死循环）。
                 if code == "engine_unavailable" and not engine_retried:
-                    _report(progress_cb, _P_SUBMIT, "解析引擎刚就绪，等待后重试…")
+                    _report(progress_cb,
+                            _plan_percent(plan, base_pages) if plan else _P_SUBMIT,
+                            "解析引擎刚就绪，等待后重试…")
                     self._wait_ready(progress_cb, cancel_check,
                                      deadline=time.time() + _AUTO_START_WAIT_S)
                     return self._submit(
                         pdf_path, page_range=page_range,
                         poll_timeout=poll_timeout, poll_interval=poll_interval,
                         progress_cb=progress_cb, cancel_check=cancel_check,
-                        engine_retried=True)
+                        engine_retried=True, plan=plan)
                 raise MineruLocalError(
                     "本地 MinerU 解析失败：%s %s"
                     % (code, p.get("error_msg") or ""))
             statuses = {int(p["id"]): str(p.get("status") or "")
                         for p in mine if p.get("id") is not None}
             if all(statuses.get(i) in ("done", "superseded") for i in ids):
-                _report(progress_cb, _P_PARSE_MAX, "解析完成")
+                _report(progress_cb,
+                        _plan_percent(plan, base_pages + batch_pages)
+                        if plan else _P_PARSE_MAX,
+                        "本批解析完成" if plan else "解析完成")
                 return sha
             elapsed = time.time() - started
-            remaining = expected_s - elapsed
-            page_hint = f"，{pages} 页" if pages else ""
-            if remaining > 0:
-                stage = (f"解析中（已等待 {int(elapsed)}s{page_hint}，"
-                         f"预计还需约 {max(1, int(remaining // 60))} 分钟）")
+            if plan:
+                total = max(1, int(plan.get("total_pages") or 0))
+                base = int(plan.get("done_pages") or 0)
+                batch_pages = max(1, int(plan.get("batch_pages") or 1))
+                batch_expected = float(plan.get("expected_s") or expected_s)
+                # 批内渐近最多推进到本批的 90%，不提前吃掉下一批页数；
+                # 「已解析 N/M 页」是真实值（整批落盘后才计数）。
+                inner = _ease(elapsed, batch_expected, 0,
+                              int(batch_pages * 0.9), creep=True)
+                pages_now = min(total, base + inner)
+                stage = (f"已解析 {base}/{total} 页 · 正在解析第 "
+                         f"{plan.get('batch_index')}/{plan.get('batch_count')} 批"
+                         f"（{page_range}）")
+                _report(progress_cb, _plan_percent(plan, pages_now), stage)
             else:
-                stage = (f"解析中（已等待 {int(elapsed)}s{page_hint}，"
-                         "超过预估，仍在处理）")
-            _report(progress_cb,
-                    _ease(elapsed, expected_s, _P_SUBMIT, _P_PARSE_MAX,
-                          creep=True),
-                    stage)
+                remaining = expected_s - elapsed
+                page_hint = f"，{pages} 页" if pages else ""
+                if remaining > 0:
+                    stage = (f"解析中（已等待 {int(elapsed)}s{page_hint}，"
+                             f"预计还需约 {max(1, int(remaining // 60))} 分钟）")
+                else:
+                    stage = (f"解析中（已等待 {int(elapsed)}s{page_hint}，"
+                             "超过预估，仍在处理）")
+                _report(progress_cb,
+                        _ease(elapsed, expected_s, _P_SUBMIT, _P_PARSE_MAX,
+                              creep=True),
+                        stage)
             if time.time() > deadline:
                 raise MineruLocalError(
                     f"等待本地 MinerU 解析超时（{int(poll_timeout)}s，任务 {ids}）。"
@@ -492,10 +705,18 @@ class MineruLocalClient:
 
     def _fetch_markdown(self, sha: str, *, progress_cb, cancel_check,
                         wait_timeout: float = 300.0,
-                        poll_interval: float = 2.0) -> str:
-        """游标分页拉全 Markdown；完成条件以 next_request 为准。"""
+                        poll_interval: float = 2.0,
+                        page_range: str | None = None) -> str:
+        """游标分页拉全 Markdown；完成条件以 next_request 为准。
+
+        page_range 必须传本次**实际解析的范围**：服务端按整书页数推进游标，
+        只解析前 N 页时若不限定，游标会越过 N 继续请求未解析页段，得到
+        not_cached 并一直重试到超时（2026-10-11 诊断出的部分缓存缺陷）。
+        """
         chunks: list[str] = []
         params: dict = {"tier": self.tier, "limit": _CONTENT_LIMIT}
+        if page_range:
+            params["page_range"] = page_range
         deadline = time.time() + max(0.0, float(wait_timeout))
         seen_cursors: set[tuple] = set()
         for page_no in range(_MAX_CONTENT_PAGES):
@@ -519,6 +740,16 @@ class MineruLocalClient:
                 _report(progress_cb, _P_CONTENT_MAX,
                         f"内容已取全（{page_no + 1} 段）")
                 return "".join(chunks)
+            next_range = nxt.get("page_range")
+            if page_range and page_range != "all" and next_range:
+                clipped = _clip_cursor_range(next_range, page_range)
+                if clipped is None:
+                    _report(progress_cb, _P_CONTENT_MAX,
+                            f"内容已取全（{page_no + 1} 段，止于请求范围）")
+                    return "".join(chunks)
+                if clipped != next_range:
+                    nxt = dict(nxt)
+                    nxt["page_range"] = clipped
             seen_cursors.add(cursor)
             params = {"tier": self.tier, "limit": _CONTENT_LIMIT}
             for key in ("page_range", "after", "locator"):
