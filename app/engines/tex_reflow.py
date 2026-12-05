@@ -5,7 +5,8 @@ subprocess 调用「影印书处理」仓库的工具链（不复制代码；位
     0. （可选）黑白扫描化预处理：photo2scan.py 逐页（方向归一→L1→二值）   进度 2..20
        → job_dir/<stem>_scan.pdf（勾选后替换 input_path，后续步骤全部基于它）
     1. MinerU 解析（复用 MineruLocalClient）                    进度 2..55 / 22..55
-       → job_dir/result.json + images/（doclib 原位图，辅产物）
+       → job_dir/result.json（分批解析时由分片合并出 result_merged.json）
+       + images/（doclib 原位图，辅产物）
     2. json_to_readable.py --crop-images（按 bbox 从（扫描化）PDF 裁图） 55..58
        → images/ 下「图X.Y.png」（json_to_tex 引用的命名）
     3. json_to_tex.py（生成整书 tex；整体 / 逐页两种模式）        58..62
@@ -260,7 +261,7 @@ def _run(args: list[str], cwd: Path, timeout: float) -> tuple[int, str]:
 
 
 def find_result_json(job_dir: Path, meta: dict) -> Path:
-    """定位 MinerU 结构化 JSON：优先 result.json，单分片兼容，多分片明确报错。"""
+    """定位 MinerU 结构化 JSON：优先 result.json，单分片兼容，多分片自动合并。"""
     primary = job_dir / "result.json"
     if primary.is_file():
         return primary
@@ -272,7 +273,57 @@ def find_result_json(job_dir: Path, meta: dict) -> Path:
         raise TexReflowError(
             "未取得 MinerU 结构化 JSON（doclib 缓存中没有该文档的结构化数据），"
             "无法进入 TeX 重排。请更换解析档位后重试")
-    raise TexReflowError(
-        f"检测到 {len(files)} 个页段 JSON（该文档曾被分批解析）："
-        "TeX 重排暂不支持分片合并。请对这个 PDF 整书重新解析（需先清 doclib "
-        "缓存）后重试")
+    return _merge_shard_jsons(files, job_dir, meta)
+
+
+def _merge_shard_jsons(files: list[Path], job_dir: Path, meta: dict) -> Path:
+    """把分批解析产出的页段 JSON 合并成一份整书结构（docvortex.middle）。
+
+    分批解析时 doclib 每批落一份 JSON，page_idx 是全书全局页码（见
+    mineru_local._copy_doclib_json），因此按 page_idx 排序拼接 pages 即可还原
+    整书——跨分片边界的两页关系（章名配对、跨页图合并）也因此与整书解析一致。
+    下游 json_to_readable.py / json_to_tex.py 本就按 page_idx 排序消费 pages，
+    无需改动。合并结果写 result_merged.json，分片保持原样供诊断。
+    """
+    base: dict | None = None
+    pages: dict[int, dict] = {}
+    for path in files:
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise TexReflowError(
+                f"页段 JSON 读取失败（{path.name}）：{exc}") from exc
+        if data.get("schema") != "docvortex.middle":
+            raise TexReflowError(
+                f"页段 JSON 结构不支持合并（{path.name}："
+                f"schema={data.get('schema')!r}）")
+        if base is None:
+            base = data
+        for page in data.get("pages") or []:
+            page_idx = page.get("page_idx")
+            if not isinstance(page_idx, int):
+                continue
+            if page_idx in pages:
+                raise TexReflowError(
+                    f"页段 JSON 存在重叠页（{path.name} 的 page_idx={page_idx}），"
+                    "无法合并后重排")
+            pages[page_idx] = page
+    if not pages:
+        raise TexReflowError("页段 JSON 中没有页面数据，无法进入 TeX 重排")
+    total = meta.get("total_pages")
+    if isinstance(total, int) and len(pages) < total:
+        logger.warning("合并后仅 %d 页（全书 %d 页），重排结果可能缺页",
+                       len(pages), total)
+    merged = {
+        "metadata": base.get("metadata") or {},
+        "extensions": base.get("extensions") or {},
+        "pages": [pages[idx] for idx in sorted(pages)],
+        "is_full_document": True,
+        "schema": "docvortex.middle",
+        "schema_version": base.get("schema_version"),
+    }
+    out = job_dir / "result_merged.json"
+    out.write_text(json.dumps(merged, ensure_ascii=False), encoding="utf-8")
+    logger.info("分批解析：已合并 %d 个页段 JSON → %s（%d 页）",
+                len(files), out.name, len(pages))
+    return out

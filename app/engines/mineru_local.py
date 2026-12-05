@@ -223,6 +223,35 @@ def _plan_percent(plan: dict | None, pages_done: int) -> int:
     return _P_SUBMIT + int((_P_PARSE_MAX - _P_SUBMIT) * ratio)
 
 
+# parse-server 的 tqdm 进度条，standard 为 VLM Predict，flash 为 OCR-rec；
+# 形如：``VLM Predict:  23%|██▎       | 104/456 [21:31<35:58, 6.13s/it]``
+_BAR_RE = re.compile(r"(\d+)%\|[^|]*\|\s*(\d+)/(\d+)")
+_BAR_PROBE_S = 5.0  # 探 /server/status 的间隔（秒）
+
+
+def _bar_from_status(body: dict | None) -> tuple[int, int] | None:
+    """从 ``/server/status`` 的 parse-server stderr 尾部取当前进度条计数。
+
+    doclib 的解析记录只有整批的 done/parsing，没有批内进度；唯一真实的
+    细粒度信号是 parse-server 写到 stderr 的 tqdm 计数。doclib 已把该日志
+    尾部透出在 ``parse_server_stderr_logs`` 里，这里取最后一条带计数的条。
+    tqdm 用 ``\\r`` 原地刷新，同一"行"里可能挤着多次更新，先拆开再取最后。
+    取不到（纯文本 PDF 无进度条、缓存命中等）返回 None，调用方退回耗时估算。
+    """
+    lines = (body or {}).get("parse_server_stderr_logs") or []
+    for line in reversed(lines):
+        if not isinstance(line, str):
+            continue
+        for part in reversed(line.replace("\r", "\n").split("\n")):
+            match = _BAR_RE.search(part)
+            if not match:
+                continue
+            done, total = int(match.group(2)), int(match.group(3))
+            if 0 <= done <= total and total > 0:
+                return done, total
+    return None
+
+
 def _clip_cursor_range(next_range: str, allowed_range: str) -> str | None:
     """把服务端给出的下一段页码范围裁到请求范围内；无交集返回 None。
 
@@ -624,8 +653,38 @@ class MineruLocalClient:
         id_set = set(ids)
         expected_s = _PARSE_EXPECTED_S
         pages: int | None = None
+        bar: tuple[int, int] | None = None  # 最近一次读到的进度条（块数）
+        bar_ratio = 0.0                     # 本批已完成块比例（阶段切换不回退）
+        probed_at = 0.0
         while True:
             _check_cancel(cancel_check)
+            # 真实批内进度：每 5s 从 /server/status 透出的 parse-server
+            # stderr 尾部取 tqdm 计数；比纯耗时估算可靠得多。
+            now = time.time()
+            if now - probed_at >= _BAR_PROBE_S:
+                probed_at = now
+                sample = _bar_from_status(self._status_body())
+                if sample is not None:
+                    done_blocks, total_blocks = sample
+                    if bar is None:
+                        # 满条视为上一次解析留下的残留，先不采信
+                        if done_blocks < total_blocks:
+                            bar = sample
+                            bar_ratio = done_blocks / total_blocks
+                    else:
+                        prev_ratio = bar[0] / bar[1]
+                        changed = total_blocks != bar[1]
+                        restarted = not changed and done_blocks < bar[0]
+                        bar = sample
+                        if restarted or (changed and prev_ratio < 0.98):
+                            # 上一轮没跑完就换了条/计数回落：多半是上次
+                            # 解析的残留或服务端重提，按新的一轮重新计
+                            bar_ratio = done_blocks / total_blocks
+                        else:
+                            # 同一阶段在推进，或上一子阶段跑完后的正常切换
+                            # （VLM → OCR 等）：比例只增不减，避免进度倒退
+                            bar_ratio = max(bar_ratio,
+                                            done_blocks / total_blocks)
             # doclib 的 GET /parses 会忽略 ids 参数（返回全表窗口）——必须用
             # doc_ref 过滤，并在本地按 id 核对；缺任何一个都继续等待。
             info = self._request("GET", "/parses", params={
@@ -675,15 +734,36 @@ class MineruLocalClient:
                 base = int(plan.get("done_pages") or 0)
                 batch_pages = max(1, int(plan.get("batch_pages") or 1))
                 batch_expected = float(plan.get("expected_s") or expected_s)
-                # 批内渐近最多推进到本批的 90%，不提前吃掉下一批页数；
-                # 「已解析 N/M 页」是真实值（整批落盘后才计数）。
-                inner = _ease(elapsed, batch_expected, 0,
-                              int(batch_pages * 0.9), creep=True)
-                pages_now = min(total, base + inner)
-                stage = (f"已解析 {base}/{total} 页 · 正在解析第 "
-                         f"{plan.get('batch_index')}/{plan.get('batch_count')} 批"
-                         f"（{page_range}）")
+                if bar is not None:
+                    # 真实块进度：按本批完成比例折算已解析页数。留 2% 给
+                    # 收尾，避免进度条贴顶却仍显示「解析中」。
+                    inner = min(int(batch_pages * 0.98),
+                                int(bar_ratio * batch_pages))
+                    pages_now = min(total, base + inner)
+                    stage = (f"第 {plan.get('batch_index')}/"
+                             f"{plan.get('batch_count')} 批 · "
+                             f"约 {pages_now}/{total} 页"
+                             f"（{bar[0]}/{bar[1]} 块）")
+                else:
+                    # 拿不到进度条（纯文本 PDF / 缓存命中等）：退回耗时渐近
+                    # 批内最多推进到本批的 90%，不提前吃掉下一批页数。
+                    inner = _ease(elapsed, batch_expected, 0,
+                                  int(batch_pages * 0.9), creep=True)
+                    pages_now = min(total, base + inner)
+                    stage = (f"已解析 {base}/{total} 页 · 正在解析第 "
+                             f"{plan.get('batch_index')}/{plan.get('batch_count')} 批"
+                             f"（{page_range}）")
                 _report(progress_cb, _plan_percent(plan, pages_now), stage)
+            elif bar is not None:
+                if pages:
+                    shown = max(1, min(pages, int(round(bar_ratio * pages))))
+                    stage = (f"解析中 · 约 {shown}/{pages} 页"
+                             f"（{bar[0]}/{bar[1]} 块）")
+                else:
+                    stage = f"解析中 · {bar[0]}/{bar[1]} 块"
+                percent = _P_SUBMIT + int(
+                    (_P_PARSE_MAX - _P_SUBMIT - 1) * bar_ratio)
+                _report(progress_cb, percent, stage)
             else:
                 remaining = expected_s - elapsed
                 page_hint = f"，{pages} 页" if pages else ""

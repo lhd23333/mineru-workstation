@@ -167,6 +167,38 @@ def test_plan_percent_is_monotonic_and_bounded():
     assert ml._plan_percent(None, 0) == ml._P_PARSE_MAX
 
 
+def test_bar_from_status_picks_latest_counter():
+    """取 stderr 尾部最后一条进度条，而不是最早那条。"""
+    body = {"parse_server_stderr_logs": [
+        "VLM Predict:  21%|██        | 95/456 [19:06<2:35:12, 25.80s/it]",
+        "VLM Predict:  23%|██▎       | 104/456 [21:31<35:58,  6.13s/it]",
+    ]}
+    assert ml._bar_from_status(body) == (104, 456)
+
+
+def test_bar_from_status_handles_cr_updates():
+    """tqdm 用 \\r 原地刷新：同一元素里挤着多次更新时要取最后一次。"""
+    line = ("VLM Predict:  20%|██        | 92/456 [17:05<2:18:30]\r"
+            "VLM Predict:  21%|█▉        | 96/456 [20:02<3:25:15]")
+    assert ml._bar_from_status(
+        {"parse_server_stderr_logs": [line]}) == (96, 456)
+
+
+def test_bar_from_status_reads_ocr_bar_for_flash():
+    line = "OCR-rec Predict: 100%|██████████| 753/753 [00:09<00:00, 82.57it/s]"
+    assert ml._bar_from_status(
+        {"parse_server_stderr_logs": [line]}) == (753, 753)
+
+
+@pytest.mark.parametrize("body", [
+    None, {}, {"parse_server_stderr_logs": []},
+    {"parse_server_stderr_logs": ["loading models..."]},
+    {"parse_server_stderr_logs": ["VLM Predict: 120%| | 500/456 [x]"]},
+])
+def test_bar_from_status_returns_none_without_valid_bar(body):
+    assert ml._bar_from_status(body) is None
+
+
 def test_page_set_to_range_merges_consecutive():
     assert ml._page_set_to_range({1, 2, 3, 5, 8, 9}) == "1-3,5,8-9"
 
