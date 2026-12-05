@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'none'; img-src __CSP_SOURCE__ http://127.0.0.1:* data:; style-src __CSP_SOURCE__ 'unsafe-inline'; script-src 'nonce-__NONCE__'; font-src __CSP_SOURCE__;" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <link rel="stylesheet" href="__CSS_URI__" />
+  <title>截图转代码</title>
+</head>
+<body>
+<div class="app" id="app">
+  <aside class="side" id="side">
+    <div class="side-actions">
+      <button id="btn-paste" class="btn primary" title="读取本机剪贴板截图（Ctrl+Alt+V）">
+        <span class="ico">⧉</span> 剪贴板截图
+      </button>
+      <button id="btn-file" class="btn" title="选择 PNG / JPG / WebP 图片">选择图片…</button>
+    </div>
+    <div class="side-head">
+      <span>历史转换</span>
+      <span class="count" id="history-count">0</span>
+      <span class="spacer"></span>
+      <button id="btn-refresh" class="icon-btn" title="刷新历史">⟳</button>
+    </div>
+    <div class="history" id="history"></div>
+    <div class="empty side-empty" id="history-empty">
+      还没有记录<br /><span class="muted">Ctrl+Alt+V 开始</span>
+    </div>
+    <div class="side-foot">
+      <button id="btn-log" class="link">显示日志</button>
+      <button id="btn-settings" class="link">设置</button>
+    </div>
+  </aside>
+
+  <main class="main">
+    <div class="welcome" id="welcome">
+      <div class="welcome-card">
+        <div class="welcome-key">Ctrl+Alt+V</div>
+        <h1>截图转代码</h1>
+        <p>读取剪贴板截图，交给本机 MinerU 工作站识别为 Markdown，并生成可编译的 LaTeX 片段与长图。</p>
+        <div class="welcome-actions">
+          <button id="btn-paste-2" class="btn primary">读取剪贴板</button>
+          <button id="btn-file-2" class="btn">选择图片…</button>
+        </div>
+        <p class="muted tiny">
+          这个面板是普通编辑器标签页：拖到任意编辑器组、拖动标签到新窗口，
+          都可以按你的工作流摆放。
+        </p>
+      </div>
+    </div>
+
+    <div class="detail hidden" id="detail">
+      <header class="detail-head">
+        <button id="btn-side" class="icon-btn" title="显示/隐藏历史栏">☰</button>
+        <span class="dot" id="d-dot"></span>
+        <span class="d-time" id="d-time"></span>
+        <span class="d-status" id="d-status"></span>
+        <span class="d-name muted" id="d-name"></span>
+        <span class="spacer"></span>
+        <button class="link hidden" id="btn-retry">重试</button>
+        <button class="link hidden" id="btn-cancel">终止</button>
+        <button class="link" id="btn-new-window" title="把这个面板变成一个独立窗口">新窗口</button>
+        <button class="link danger" id="btn-delete">删除</button>
+      </header>
+
+      <div class="progress hidden" id="d-progress">
+        <div class="bar"><span id="d-bar"></span></div>
+        <span id="d-stage" class="progress-stage"></span>
+      </div>
+
+      <div class="tabs" id="tabs">
+        <button class="tab active" data-tab="md" role="tab">Markdown</button>
+        <button class="tab" data-tab="tex" role="tab">TeX</button>
+        <button class="tab" data-tab="image" role="tab">图片</button>
+        <button class="tab" data-tab="source" role="tab">原图</button>
+        <span class="spacer"></span>
+        <span class="dirty hidden" id="dirty">未保存</span>
+        <button class="link hidden" id="btn-revert">还原</button>
+        <button class="btn small hidden" id="btn-save">保存</button>
+      </div>
+
+      <section class="pane" id="pane-md">
+        <textarea id="editor-md" spellcheck="false"
+                  placeholder="识别完成后在这里显示 Markdown"></textarea>
+        <footer class="pane-foot">
+          <span class="meta" id="meta-md"></span>
+          <span class="spacer"></span>
+          <button class="btn ghost" id="btn-copy-md">复制</button>
+          <button class="btn ghost" id="btn-newdoc-md">新文档</button>
+          <button class="btn" id="btn-insert-md">插入编辑器</button>
+        </footer>
+      </section>
+
+      <section class="pane hidden" id="pane-tex">
+        <textarea id="editor-tex" spellcheck="false"
+                  placeholder="识别完成后在这里显示 LaTeX 片段"></textarea>
+        <footer class="pane-foot">
+          <span class="meta" id="meta-tex"></span>
+          <span class="hint">编辑 Markdown 不会自动更新 TeX</span>
+          <span class="spacer"></span>
+          <button class="btn ghost" id="btn-copy-tex">复制</button>
+          <button class="btn ghost" id="btn-newdoc-tex">新文档</button>
+          <button class="btn" id="btn-insert-tex">插入编辑器</button>
+        </footer>
+      </section>
+
+      <section class="pane hidden" id="pane-image">
+        <div class="image-toolbar">
+          <span class="meta" id="image-meta"></span>
+          <span class="spacer"></span>
+          <button class="btn ghost" id="btn-gen-image">生成图片</button>
+          <button class="btn ghost" id="btn-copy-image">复制图片</button>
+          <button class="btn" id="btn-save-image">下载 PNG</button>
+        </div>
+        <div class="image-stage">
+          <img id="tex-image" class="hidden" alt="TeX 编译长图" />
+          <div class="empty image-empty" id="image-empty">
+            还没有长图<br />
+            <span class="muted">点「生成图片」把当前 TeX 编译成长图</span>
+          </div>
+          <div class="spin hidden" id="image-pending">
+            <span class="spinner"></span>正在后台编译长图…
+          </div>
+        </div>
+      </section>
+
+      <section class="pane hidden" id="pane-source">
+        <div class="image-stage source-stage">
+          <img id="source-image" alt="原始截图" />
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <div class="toast hidden" id="toast"></div>
+</div>
+<script nonce="__NONCE__" src="__JS_URI__"></script>
+</body>
+</html>

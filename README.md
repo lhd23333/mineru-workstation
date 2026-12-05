@@ -67,6 +67,24 @@ PDF ──(MinerU 解析，保留结构/公式/表格)──▶ Markdown ──(
 > **解析档位默认用 `standard`，不要用 `flash`。** 2026-10-26 实测（511 页扫描教材前 50 页）：`flash` 约 0.8 s/页，但**所有公式都被裁成图片**（`![Formula block]`），行内符号也有识别错（`≡`→`=`），代码块行号混入、`endl`→`end|`；`standard` 约 19 s/页，公式转成可渲染的 LaTeX（32 块 + 165 处行内），代码块干净。需要公式可复制、可渲染（成书 / 阅读站 / 分章 md）时必须用 `standard`。`advanced` 质量更高但更慢，未实测。
 > 同一文件会命中 MinerU 哈希缓存：换档位重试不会重复解析已完成的页段。
 
+### VSCode 插件：截图转代码
+
+除工作站内的截图页外，仓库里的 `vscode-extension/` 还提供同名 VSCode 扩展，把同一套截图识别能力搬进编辑器：
+
+- `Ctrl+Alt+V`（macOS `Cmd+Alt+V`）读取系统剪贴板截图；也可在资源管理器右键 PNG / JPG / WebP
+- 结果面板是普通编辑器标签页：可拖到任意编辑器组、拖成独立窗口，或点面板里的「新窗口」
+- Markdown / TeX 可直接编辑、`Ctrl+S` 保存；「插入编辑器」写进当前光标
+- 图片页可生成 TeX 长图、复制到系统剪贴板、下载 PNG
+- 工作站未运行时自动拉起 headless 服务（端口 8801），优先复用已打开的桌面窗口（8802）
+
+安装与配置见 [`vscode-extension/README.md`](vscode-extension/README.md)。快速安装：
+
+```bat
+cd vscode-extension
+npx --yes @vscode/vsce package --allow-missing-repository
+code --install-extension mineru-shot-1.0.0.vsix
+```
+
 ### 其他平台 / 手动安装
 
 ```bash

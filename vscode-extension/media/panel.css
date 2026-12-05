@@ -1,0 +1,690 @@
+/* 截图转代码面板：全部使用 VSCode 主题变量，随明暗主题自动变化 */
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+}
+
+body {
+  background: var(--vscode-editor-background);
+  color: var(--vscode-foreground);
+  font-family: var(--vscode-font-family);
+  font-size: var(--vscode-font-size, 13px);
+}
+
+button,
+textarea {
+  font-family: inherit;
+}
+
+.hidden {
+  display: none !important;
+}
+
+.spacer {
+  flex: 1;
+}
+
+.muted {
+  color: var(--vscode-descriptionForeground);
+}
+
+.tiny {
+  font-size: 11px;
+}
+
+.app {
+  display: flex;
+  height: 100vh;
+  min-height: 0;
+}
+
+/* ---------- 左侧历史 ---------- */
+.side {
+  width: 258px;
+  min-width: 210px;
+  max-width: 330px;
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--vscode-sideBar-background, var(--vscode-editor-background));
+  border-right: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.25));
+}
+
+.app.hide-side .side {
+  display: none;
+}
+
+.side-actions {
+  display: grid;
+  gap: 6px;
+  padding: 10px;
+  border-bottom: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.18));
+}
+
+.side-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 9px 10px 6px;
+  font-size: 11px;
+  letter-spacing: 0.03em;
+  color: var(--vscode-descriptionForeground);
+}
+
+.count {
+  min-width: 18px;
+  padding: 0 5px;
+  border-radius: 9px;
+  background: var(--vscode-badge-background, rgba(128, 128, 128, 0.25));
+  color: var(--vscode-badge-foreground, inherit);
+  font-size: 10px;
+  line-height: 16px;
+  text-align: center;
+}
+
+.history {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 2px 6px 8px;
+}
+
+.hist-item {
+  width: 100%;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 8px;
+  margin: 1px 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.hist-item:hover {
+  background: var(--vscode-list-hoverBackground, rgba(128, 128, 128, 0.12));
+}
+
+.hist-item.active {
+  background: var(--vscode-list-activeSelectionBackground, rgba(14, 99, 156, 0.35));
+  color: var(--vscode-list-activeSelectionForeground, inherit);
+}
+
+.hist-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.hist-snippet {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 12px;
+}
+
+.hist-meta {
+  display: block;
+  margin-top: 3px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 10.5px;
+  color: var(--vscode-descriptionForeground);
+}
+
+.hist-item.active .hist-meta {
+  color: inherit;
+  opacity: 0.75;
+}
+
+.dot {
+  width: 8px;
+  height: 8px;
+  flex: 0 0 auto;
+  margin-top: 4px;
+  border-radius: 50%;
+  background: var(--vscode-descriptionForeground);
+}
+
+.dot.queued,
+.dot.running {
+  background: var(--vscode-charts-yellow, #cca700);
+}
+
+.dot.running {
+  animation: pulse 1.4s ease-in-out infinite;
+}
+
+.dot.done {
+  background: var(--vscode-testing-iconPassed, var(--vscode-charts-green, #388a34));
+}
+
+.dot.failed {
+  background: var(--vscode-errorForeground, #f14c4c);
+}
+
+.dot.cancelled,
+.dot.interrupted {
+  background: var(--vscode-descriptionForeground);
+}
+
+@keyframes pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
+
+.side-empty {
+  padding: 24px 12px;
+  font-size: 12px;
+}
+
+.side-foot {
+  display: flex;
+  gap: 12px;
+  padding: 8px 12px;
+  border-top: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.18));
+}
+
+/* ---------- 右侧详情 ---------- */
+.main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  min-height: 0;
+}
+
+.welcome {
+  flex: 1;
+  min-width: 0;
+  overflow: auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+}
+
+.welcome-card {
+  width: 100%;
+  max-width: 480px;
+  min-width: 0;
+}
+
+.welcome-card p {
+  overflow-wrap: anywhere;
+}
+
+.welcome-key {
+  display: inline-block;
+  margin-bottom: 14px;
+  padding: 4px 10px;
+  border: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.35));
+  border-radius: 6px;
+  font-family: var(--vscode-editor-font-family, monospace);
+  font-size: 12px;
+  color: var(--vscode-descriptionForeground);
+}
+
+.welcome-card h1 {
+  margin: 0 0 8px;
+  font-size: 22px;
+  font-weight: 600;
+}
+
+.welcome-card p {
+  margin: 8px 0;
+  line-height: 1.65;
+  color: var(--vscode-descriptionForeground);
+}
+
+.welcome-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 18px 0 14px;
+}
+
+.welcome-actions .btn {
+  flex: 0 1 auto;
+}
+
+.detail {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.detail-head {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 12px;
+  border-bottom: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.2));
+  font-size: 12px;
+  flex: 0 0 auto;
+}
+
+.detail-head > * {
+  flex-shrink: 0;
+}
+
+.detail-head .d-name {
+  flex-shrink: 1;
+  min-width: 0;
+}
+
+.d-time,
+.d-status,
+.link,
+.icon-btn {
+  white-space: nowrap;
+}
+
+.detail-head .dot {
+  margin-top: 0;
+}
+
+.d-time {
+  color: var(--vscode-descriptionForeground);
+  white-space: nowrap;
+}
+
+.d-status {
+  font-weight: 600;
+}
+
+.d-name {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  max-width: 260px;
+}
+
+.progress {
+  padding: 8px 12px 0;
+  flex: 0 0 auto;
+}
+
+.progress .bar {
+  height: 4px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: rgba(128, 128, 128, 0.22);
+}
+
+.progress .bar span {
+  display: block;
+  width: 0;
+  height: 100%;
+  background: var(--vscode-progressBar-background, #0e70c0);
+  transition: width 0.3s ease;
+}
+
+.progress-stage {
+  display: block;
+  margin-top: 5px;
+  font-size: 11px;
+  color: var(--vscode-descriptionForeground);
+}
+
+.progress-stage.error {
+  color: var(--vscode-errorForeground, #f14c4c);
+}
+
+.tabs {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 37px;
+  padding: 0 8px;
+  border-bottom: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.2));
+  flex: 0 0 auto;
+}
+
+.tab {
+  height: 37px;
+  padding: 0 10px;
+  border: none;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--vscode-descriptionForeground);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.tab:hover {
+  color: var(--vscode-foreground);
+}
+
+.tab.active {
+  color: var(--vscode-foreground);
+  border-bottom-color: var(--vscode-focusBorder, #007fd4);
+}
+
+.dirty {
+  font-size: 11px;
+  color: var(--vscode-editorWarning-foreground, #cca700);
+  margin-right: 2px;
+}
+
+.pane {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 10px 12px 8px;
+}
+
+textarea {
+  flex: 1;
+  width: 100%;
+  min-height: 0;
+  resize: none;
+  padding: 10px 12px;
+  border: 1px solid var(--vscode-input-border, transparent);
+  border-radius: 4px;
+  outline: none;
+  background: var(--vscode-input-background);
+  color: var(--vscode-input-foreground);
+  font-family: var(--vscode-editor-font-family, monospace);
+  font-size: var(--vscode-editor-font-size, 13px);
+  line-height: 1.55;
+  tab-size: 4;
+}
+
+textarea:focus {
+  border-color: var(--vscode-focusBorder, #007fd4);
+}
+
+textarea::placeholder {
+  color: var(--vscode-input-placeholderForeground, rgba(128, 128, 128, 0.7));
+}
+
+.pane-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-top: 8px;
+  flex: 0 0 auto;
+}
+
+.meta {
+  font-size: 11px;
+  color: var(--vscode-descriptionForeground);
+}
+
+.hint {
+  font-size: 11px;
+  color: var(--vscode-descriptionForeground);
+  opacity: 0.85;
+}
+
+/* ---------- 按钮 ---------- */
+.btn {
+  border: none;
+  border-radius: 3px;
+  padding: 5px 12px;
+  background: var(--vscode-button-background, #0e639c);
+  color: var(--vscode-button-foreground, #fff);
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.btn:hover {
+  background: var(--vscode-button-hoverBackground, #1177bb);
+}
+
+.btn.primary {
+  padding: 6px 12px;
+  font-weight: 600;
+}
+
+.btn.ghost {
+  background: var(--vscode-button-secondaryBackground, rgba(128, 128, 128, 0.2));
+  color: var(--vscode-button-secondaryForeground, inherit);
+}
+
+.btn.ghost:hover {
+  background: var(--vscode-button-secondaryHoverBackground, rgba(128, 128, 128, 0.3));
+}
+
+.btn.small {
+  padding: 3px 10px;
+  font-size: 11px;
+}
+
+.btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.link {
+  border: none;
+  background: transparent;
+  padding: 2px 4px;
+  color: var(--vscode-textLink-foreground, #3794ff);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.link:hover {
+  text-decoration: underline;
+}
+
+.link.danger {
+  color: var(--vscode-errorForeground, #f14c4c);
+}
+
+.icon-btn {
+  border: none;
+  background: transparent;
+  padding: 2px 6px;
+  color: var(--vscode-descriptionForeground);
+  font-size: 13px;
+  cursor: pointer;
+  border-radius: 3px;
+}
+
+.icon-btn:hover {
+  color: var(--vscode-foreground);
+  background: var(--vscode-toolbar-hoverBackground, rgba(128, 128, 128, 0.2));
+}
+
+.ico {
+  margin-right: 3px;
+}
+
+/* ---------- 图片 ---------- */
+.image-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-bottom: 8px;
+  flex: 0 0 auto;
+}
+
+.image-stage {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 12px;
+  border: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.2));
+  border-radius: 4px;
+  background:
+    linear-gradient(45deg, rgba(128, 128, 128, 0.06) 25%, transparent 25%),
+    linear-gradient(-45deg, rgba(128, 128, 128, 0.06) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, rgba(128, 128, 128, 0.06) 75%),
+    linear-gradient(-45deg, transparent 75%, rgba(128, 128, 128, 0.06) 75%);
+  background-size: 18px 18px;
+  background-position: 0 0, 0 9px, 9px -9px, -9px 0;
+  text-align: center;
+}
+
+.image-stage img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: 0 auto;
+  background: #fff;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.18);
+}
+
+.source-stage {
+  background: var(--vscode-editor-background);
+}
+
+.empty {
+  padding: 26px 16px;
+  text-align: center;
+  line-height: 1.7;
+  color: var(--vscode-descriptionForeground);
+  font-size: 12px;
+}
+
+.image-empty {
+  padding-top: 60px;
+}
+
+.spin {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding-top: 60px;
+  color: var(--vscode-descriptionForeground);
+  font-size: 12px;
+}
+
+.spinner {
+  display: inline-block;
+  width: 13px;
+  height: 13px;
+  border: 2px solid currentColor;
+  border-top-color: transparent;
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
+}
+
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+
+/* ---------- 浮层提示 ---------- */
+.toast {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 20;
+  max-width: min(460px, calc(100vw - 32px));
+  padding: 8px 12px;
+  border: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.3));
+  border-left: 3px solid var(--vscode-focusBorder, #007fd4);
+  border-radius: 4px;
+  background: var(--vscode-editorWidget-background, var(--vscode-editor-background));
+  color: var(--vscode-editorWidget-foreground, var(--vscode-foreground));
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
+  font-size: 12px;
+  line-height: 1.5;
+  word-break: break-word;
+}
+
+.toast.error {
+  border-left-color: var(--vscode-errorForeground, #f14c4c);
+  color: var(--vscode-errorForeground, #f14c4c);
+}
+
+.toast.ok {
+  border-left-color: var(--vscode-testing-iconPassed, #388a34);
+}
+
+/* ---------- 窄面板（编辑器分屏 / 侧边）自适应 ---------- */
+.tabs {
+  overflow-x: auto;
+}
+
+.tab {
+  flex: 0 0 auto;
+}
+
+@media (max-width: 680px) {
+  .side {
+    width: 212px;
+    min-width: 176px;
+  }
+
+  .welcome {
+    padding: 16px;
+  }
+
+  .welcome-card h1 {
+    font-size: 19px;
+  }
+
+  .detail-head .d-name {
+    max-width: 96px;
+  }
+
+  .pane {
+    padding: 8px;
+  }
+
+  .pane-foot {
+    flex-wrap: wrap;
+  }
+}
+
+@media (max-width: 620px) {
+  .detail-head .d-name {
+    display: none;
+  }
+}
+
+@media (max-width: 500px) {
+  .side {
+    width: 180px;
+    min-width: 150px;
+  }
+
+  .side-actions {
+    padding: 8px;
+  }
+
+  .side-actions .btn {
+    padding-left: 8px;
+    padding-right: 8px;
+    font-size: 11px;
+  }
+
+  .welcome-actions {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .welcome-actions .btn {
+    width: 100%;
+  }
+
+  .d-time {
+    display: none;
+  }
+
+  /* 窗口太窄时优先保住重试/终止，新窗口可直接拖动标签实现 */
+  #btn-new-window {
+    display: none;
+  }
+}

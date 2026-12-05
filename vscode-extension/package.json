@@ -1,0 +1,136 @@
+{
+  "name": "mineru-shot",
+  "displayName": "截图转代码（MinerU 工作站）",
+  "description": "把截图交给本地 MinerU 工作站，转成 Markdown、LaTeX 片段与长图。剪贴板一键识别；结果可编辑、插入编辑器、复制或导出 PNG。面板可像普通编辑器标签页一样拖到任意位置。",
+  "version": "1.0.0",
+  "publisher": "local-tools",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/lhd23333/mineru-workstation.git"
+  },
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Other",
+    "Machine Learning"
+  ],
+  "keywords": [
+    "mineru",
+    "ocr",
+    "screenshot",
+    "markdown",
+    "latex",
+    "tex",
+    "截图",
+    "公式识别"
+  ],
+  "main": "./extension.js",
+  "activationEvents": [
+    "onStartupFinished",
+    "onCommand:mineruShot.fromClipboard",
+    "onCommand:mineruShot.fromFile",
+    "onCommand:mineruShot.openPanel",
+    "onCommand:mineruShot.showLog"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "command": "mineruShot.fromClipboard",
+        "title": "截图转代码：读取剪贴板",
+        "category": "MinerU 截图"
+      },
+      {
+        "command": "mineruShot.fromFile",
+        "title": "截图转代码：选择图片文件…",
+        "category": "MinerU 截图"
+      },
+      {
+        "command": "mineruShot.openPanel",
+        "title": "打开截图转代码面板",
+        "category": "MinerU 截图"
+      },
+      {
+        "command": "mineruShot.showLog",
+        "title": "显示截图转代码日志",
+        "category": "MinerU 截图"
+      }
+    ],
+    "menus": {
+      "explorer/context": [
+        {
+          "command": "mineruShot.fromFile",
+          "when": "resourceExtname =~ /^\\.[pP][nN][gG]$|^\\.[jJ][pP][gG]$|^\\.[jJ][pP][eE][gG]$|^\\.[wW][eE][bB][pP]$/",
+          "group": "navigation@6"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "mineruShot.fromClipboard"
+        },
+        {
+          "command": "mineruShot.fromFile"
+        },
+        {
+          "command": "mineruShot.openPanel"
+        },
+        {
+          "command": "mineruShot.showLog"
+        }
+      ]
+    },
+    "keybindings": [
+      {
+        "command": "mineruShot.fromClipboard",
+        "key": "ctrl+alt+v",
+        "mac": "cmd+alt+v",
+        "when": "!terminalFocus"
+      }
+    ],
+    "configuration": {
+      "title": "截图转代码（MinerU 工作站）",
+      "properties": {
+        "mineruShot.workstationDir": {
+          "type": "string",
+          "default": "D:\\data\\学习\\清华\\课程资料\\大二上\\个人项目\\MinerU文件工作站",
+          "description": "MinerU 文件工作站仓库根目录（含 app/main.py 与 .venv）。工作站未运行时插件会从这里拉起服务。"
+        },
+        "mineruShot.serverPort": {
+          "type": "number",
+          "default": 8801,
+          "description": "headless 服务模式端口。未检测到运行中的实例时，插件用该端口拉起后台服务。"
+        },
+        "mineruShot.desktopPort": {
+          "type": "number",
+          "default": 8802,
+          "description": "桌面窗口模式端口。探测阶段优先复用已打开的桌面窗口。"
+        },
+        "mineruShot.startMode": {
+          "type": "string",
+          "enum": [
+            "headless",
+            "desktop",
+            "never"
+          ],
+          "enumDescriptions": [
+            "后台拉起服务模式（无窗口、不弹浏览器）",
+            "拉起工作站桌面窗口",
+            "只提示，不自动启动"
+          ],
+          "default": "headless",
+          "description": "工作站未运行时的策略。"
+        },
+        "mineruShot.renderImage": {
+          "type": "boolean",
+          "default": false,
+          "description": "转换完成后自动把整段 TeX 编译成长图（后台进行，约多花 2~5 秒）。关闭时可在面板「图片」页手动生成。"
+        }
+      }
+    }
+  },
+  "scripts": {
+    "package": "vsce package --allow-missing-repository",
+    "test:e2e": "node test/e2e-client.js"
+  }
+}
