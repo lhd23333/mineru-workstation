@@ -69,6 +69,89 @@ textarea {
   border-bottom: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.18));
 }
 
+.opt-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 2px;
+  padding: 5px 6px;
+  border-radius: 4px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.opt-row:hover {
+  background: var(--vscode-list-hoverBackground, rgba(128, 128, 128, 0.12));
+}
+
+.opt-row input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  border: 0;
+  clip: rect(0 0 0 0);
+  overflow: hidden;
+}
+
+.switch {
+  position: relative;
+  flex: 0 0 auto;
+  width: 30px;
+  height: 16px;
+  border: 1px solid var(--vscode-checkbox-border, rgba(128, 128, 128, 0.55));
+  border-radius: 9px;
+  background: var(--vscode-checkbox-background, rgba(128, 128, 128, 0.18));
+  transition: background 0.15s, border-color 0.15s;
+}
+
+.switch::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--vscode-checkbox-foreground, var(--vscode-foreground));
+  transition: transform 0.15s, background 0.15s;
+}
+
+.opt-row input:checked + .switch {
+  border-color: var(--vscode-button-background, #0e639c);
+  background: var(--vscode-button-background, #0e639c);
+}
+
+.opt-row input:checked + .switch::after {
+  transform: translateX(14px);
+  background: var(--vscode-button-foreground, #fff);
+}
+
+.opt-row input:focus-visible + .switch {
+  outline: 1px solid var(--vscode-focusBorder, #007fd4);
+  outline-offset: 1px;
+}
+
+.opt-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.25;
+}
+
+.opt-title {
+  font-size: 12px;
+}
+
+.opt-hint {
+  overflow: hidden;
+  color: var(--vscode-descriptionForeground);
+  font-size: 10px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
 .side-head {
   display: flex;
   align-items: center;

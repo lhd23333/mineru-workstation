@@ -60,7 +60,27 @@ check(pkg.main && fs.existsSync(path.join(ROOT, pkg.main)), 'package.json main �
 console.log('[4] 扩展激活（mock vscode）');
 const disposables = [];
 const commands = new Map();
+const settingValues = { renderImage: false };
+const configUpdates = [];
+const webviewMessages = [];
+let messageHandler = null;
+let panelCreations = 0;
 let statusBar = null;
+const fakePanel = {
+  viewColumn: -2,
+  webview: {
+    html: '',
+    cspSource: 'vscode-webview://test',
+    asWebviewUri: (uri) => ({
+      toString: () => 'vscode-webview://test/' + path.basename(uri.fsPath),
+    }),
+    postMessage: (message) => webviewMessages.push(message),
+    onDidReceiveMessage: (fn) => { messageHandler = fn; },
+  },
+  reveal() {},
+  onDidDispose() {},
+  dispose() {},
+};
 const outputChannel = {
   appendLine() {},
   show() {},
@@ -80,7 +100,10 @@ const vscodeMock = {
     showErrorMessage: () => Promise.resolve(undefined),
     showWarningMessage: () => Promise.resolve(undefined),
     showInformationMessage: () => Promise.resolve(undefined),
-    createWebviewPanel: () => { throw new Error('激活阶段不应创建面板'); },
+    createWebviewPanel: () => {
+      panelCreations += 1;
+      return fakePanel;
+    },
   },
   commands: {
     registerCommand: (name, fn) => {
@@ -91,11 +114,20 @@ const vscodeMock = {
     getCommands: () => Promise.resolve([...commands.keys()]),
   },
   workspace: {
-    getConfiguration: () => ({ get: (_k, d) => d }),
+    getConfiguration: () => ({
+      get: (key, fallback) =>
+        key === 'renderImage' ? settingValues.renderImage : fallback,
+      update: (key, value, target) => {
+        settingValues[key] = value;
+        configUpdates.push({ key, value, target });
+        return Promise.resolve();
+      },
+    }),
     openTextDocument: () => Promise.resolve({}),
     workspaceFolders: undefined,
   },
   StatusBarAlignment: { Right: 2 },
+  ConfigurationTarget: { Global: 1, Workspace: 2 },
   ProgressLocation: { Notification: 15, Window: 10 },
   ViewColumn: { Active: -1, Beside: -2 },
   Uri: {
@@ -114,34 +146,75 @@ Module._load = function (request, parent, isMain) {
   return originalLoad.call(this, request, parent, isMain);
 };
 
-let activated = null;
-try {
-  const extension = require(path.join(ROOT, 'extension.js'));
-  const context = {
-    subscriptions: disposables,
-    extensionUri: vscodeMock.Uri.file(ROOT),
-    extensionPath: ROOT,
-  };
-  extension.activate(context);
-  activated = extension;
-  check(disposables.length >= 6, `激活后注册了 ${disposables.length} 个 disposable`);
-  check(statusBar && statusBar.shown, '状态栏项已显示');
-  check(statusBar.text.includes('截图转代码'), '状态栏文案正确');
-  check(commands.has('mineruShot.fromClipboard'), '剪贴板命令可调用');
-  check(commands.has('mineruShot.fromFile'), '文件命令可调用');
-  check(commands.has('mineruShot.openPanel'), '面板命令可调用');
-  extension.deactivate();
-} catch (error) {
-  failures += 1;
-  console.error('FAIL  激活异常：' + (error && error.stack ? error.stack : error));
-} finally {
-  Module._load = originalLoad;
-}
+(async () => {
+  let shotPanelClass = null;
+  try {
+    const extension = require(path.join(ROOT, 'extension.js'));
+    const context = {
+      subscriptions: disposables,
+      extensionUri: vscodeMock.Uri.file(ROOT),
+      extensionPath: ROOT,
+    };
+    extension.activate(context);
+    check(disposables.length >= 6, `激活后注册了 ${disposables.length} 个 disposable`);
+    check(statusBar && statusBar.shown, '状态栏项已显示');
+    check(statusBar.text.includes('截图转代码'), '状态栏文案正确');
+    check(commands.has('mineruShot.fromClipboard'), '剪贴板命令可调用');
+    check(commands.has('mineruShot.fromFile'), '文件命令可调用');
+    check(commands.has('mineruShot.openPanel'), '面板命令可调用');
+    check(panelCreations === 0, '激活阶段不创建面板');
+    shotPanelClass = require(path.join(ROOT, 'shot-panel.js')).ShotPanel;
+    extension.deactivate();
+  } catch (error) {
+    failures += 1;
+    console.error('FAIL  激活异常：' + (error && error.stack ? error.stack : error));
+  } finally {
+    Module._load = originalLoad;
+  }
 
-console.log('');
-if (failures) {
-  console.error(`FAIL：${failures} 项未通过`);
-  process.exitCode = 1;
-} else {
-  console.log('PASS：静态检查与 mock 激活全部通过');
-}
+  // ---------- 5. 面板「编译图片」开关 ----------
+  console.log('[5] 编译图片开关');
+  try {
+    shotPanelClass.show({}, {
+      client: { listShots: () => Promise.resolve([]) },
+      baseUrl: 'http://127.0.0.1:8801',
+      cfg: { renderImage: false },
+      shotId: null,
+    });
+    check(panelCreations === 1, '打开面板时创建 webview');
+    check(typeof messageHandler === 'function', '面板已挂载消息处理器');
+
+    await messageHandler({ type: 'ready' });
+    check(
+      webviewMessages.some((m) => m.type === 'config' && m.renderImage === false),
+      '初始开关状态回填为关闭');
+
+    await messageHandler({ type: 'setRenderImage', value: true });
+    check(settingValues.renderImage === true, '打开开关写入 renderImage=true');
+    check(
+      configUpdates.some((u) =>
+        u.key === 'renderImage' && u.value === true && u.target === 1),
+      '写入目标为 Global');
+    check(
+      webviewMessages.some((m) => m.type === 'config' && m.renderImage === true),
+      '打开后回填开关状态');
+
+    await messageHandler({ type: 'setRenderImage', value: false });
+    check(settingValues.renderImage === false, '关闭开关写入 renderImage=false');
+    check(
+      webviewMessages.some((m) => m.type === 'config' && m.renderImage === false),
+      '关闭后回填开关状态');
+  } catch (error) {
+    failures += 1;
+    console.error('FAIL  开关测试异常：' +
+      (error && error.stack ? error.stack : error));
+  }
+
+  console.log('');
+  if (failures) {
+    console.error(`FAIL：${failures} 项未通过`);
+    process.exitCode = 1;
+  } else {
+    console.log('PASS：静态检查与 mock 激活全部通过');
+  }
+})();

@@ -11,6 +11,7 @@
 - **Markdown + TeX 双产物**：识别结果可原地编辑、保存；MD 与 TeX 各自独立
 - **插入编辑器**：把当前编辑器光标处插入 Markdown / LaTeX；没有活动编辑器时打开新文档
 - **TeX 长图**：一键把当前 TeX 编译成长图（多页竖向拼接、裁掉页边空白），可预览、复制到系统剪贴板、下载 PNG
+- **编译图片开关**：面板左侧可直接勾选「编译图片」，开启后新截图识别完成会自动在后台生成长图；关闭时可随时在「图片」页手动生成
 - **历史回看**：左侧列表保留最近 50 条记录，可重试、终止、删除
 - **自动拉起工作站**：工作站没开时插件会自动拉起 headless 服务（端口 8801），无需先手动打开
 
@@ -55,7 +56,7 @@ code --install-extension mineru-shot-1.0.0.vsix
 | `mineruShot.serverPort` | `8801` | headless 服务端口；未运行时就拉起到这个端口 |
 | `mineruShot.desktopPort` | `8802` | 桌面窗口端口；探测时优先复用已打开的桌面窗口 |
 | `mineruShot.startMode` | `headless` | 未运行时的策略：`headless` 后台服务 / `desktop` 桌面窗口 / `never` 只提示 |
-| `mineruShot.renderImage` | `false` | 转换完成后自动编译长图（后台进行，约多花 2~5 秒）；关闭时在图片页手动生成 |
+| `mineruShot.renderImage` | `false` | 转换完成后自动编译长图（后台进行，约多花 2~5 秒）；也可在面板左侧「编译图片」开关切换，关闭时在图片页手动生成 |
 
 `mineruShot.workstationDir` 留空时依次尝试：环境变量 `MINERU_WORKSTATION_DIR` → 扩展目录上两级（开发态）→ 报错提示。
 

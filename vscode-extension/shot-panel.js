@@ -37,6 +37,13 @@ function toast(text, kind = 'info') {
   post({ type: 'toast', text, kind });
 }
 
+// 面板左侧「编译图片」开关：以 VSCode 设置为准，实时回填到 webview
+function postConfig() {
+  const renderImage = !!vscode.workspace
+    .getConfiguration('mineruShot').get('renderImage', false);
+  post({ type: 'config', renderImage });
+}
+
 function statusText(status) {
   return {
     queued: '排队中',
@@ -196,6 +203,7 @@ async function handleMessage(message) {
   try {
     switch (message.type) {
       case 'ready':
+        postConfig();
         await pushHistory();
         if (pendingShotId) {
           const id = pendingShotId;
@@ -207,9 +215,27 @@ async function handleMessage(message) {
         break;
 
       case 'refresh':
+        postConfig();
         await pushHistory();
         if (currentShotId) await pushDetail(currentShotId, { mode: 'refresh' });
         break;
+
+      case 'setRenderImage': {
+        const value = !!message.value;
+        try {
+          await vscode.workspace.getConfiguration('mineruShot')
+            .update('renderImage', value, vscode.ConfigurationTarget.Global);
+        } catch (error) {
+          postConfig(); // 写设置失败：把开关拨回真实状态
+          throw error;
+        }
+        if (cfg) cfg.renderImage = value;
+        post({ type: 'config', renderImage: value });
+        toast(value
+          ? '已开启：新截图完成后自动编译长图'
+          : '已关闭：解析完成后不再自动编译图片');
+        break;
+      }
 
       case 'select':
         await pushDetail(message.id);
@@ -350,6 +376,7 @@ class ShotPanel {
 
     if (panel) {
       panel.reveal(panel.viewColumn || vscode.ViewColumn.Active, true);
+      postConfig();
       if (shotId) {
         pendingShotId = null;
         pushDetail(shotId);

@@ -16,6 +16,15 @@
         <span class="ico">⧉</span> 剪贴板截图
       </button>
       <button id="btn-file" class="btn" title="选择 PNG / JPG / WebP 图片">选择图片…</button>
+      <label class="opt-row"
+             title="开启后，新提交的截图识别完成会在后台自动把 TeX 编译成长图（约多花 2~5 秒）；关闭时可在「图片」页手动生成">
+        <input type="checkbox" id="opt-render-image" />
+        <span class="switch" aria-hidden="true"></span>
+        <span class="opt-text">
+          <span class="opt-title">编译图片</span>
+          <span class="opt-hint">新截图完成后自动生成长图</span>
+        </span>
+      </label>
     </div>
     <div class="side-head">
       <span>历史转换</span>

@@ -49,6 +49,7 @@
     copyImage: $('btn-copy-image'),
     saveImage: $('btn-save-image'),
     sourceImage: $('source-image'),
+    renderToggle: $('opt-render-image'),
     toast: $('toast'),
   };
 
@@ -405,6 +406,11 @@
   $('btn-log').addEventListener('click', () => post('showLog'));
   $('btn-settings').addEventListener('click', () => post('revealSettings'));
 
+  // 编译图片开关：写回 VSCode 设置，只影响之后新提交的截图
+  els.renderToggle.addEventListener('change', () => {
+    post('setRenderImage', { value: els.renderToggle.checked });
+  });
+
   $('btn-side').addEventListener('click', () => {
     els.app.classList.toggle('hide-side');
     const hidden = els.app.classList.contains('hide-side');
@@ -510,6 +516,10 @@
         }
         break;
       }
+
+      case 'config':
+        els.renderToggle.checked = !!message.renderImage;
+        break;
 
       case 'toast':
         showToast(message.text, message.kind);
